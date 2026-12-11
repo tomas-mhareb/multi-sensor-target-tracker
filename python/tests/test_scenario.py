@@ -3,6 +3,7 @@
 Verifies SYS-001 (scenarios defined by external configuration).
 """
 
+import math
 from pathlib import Path
 
 import pytest
@@ -244,3 +245,126 @@ def test_scenario_b_target_never_passes_over_the_radar():
     )
 
     assert closest > 100.0, f"target approaches within {closest:.1f} m of the radar"
+
+
+# --------------------------------------------------- manoeuvre schema (V0.4)
+
+
+def minimal_scenario(**overrides):
+    """A one-target scenario with no sensors, so a seed is not required."""
+    scenario = {
+        "name": "T",
+        "simulation": {"duration_s": 60.0, "timestep_s": 0.1},
+        "targets": [{"id": 1, "position_m": [0.0, 0.0], "velocity_mps": [10.0, 0.0]}],
+    }
+    scenario.update(overrides)
+    return scenario
+
+
+def with_manoeuvres(manoeuvres):
+    scenario = minimal_scenario()
+    scenario["targets"][0]["manoeuvres"] = manoeuvres
+    return scenario
+
+
+def test_a_target_without_manoeuvres_has_no_schedule():
+    """V0.4 is additive: a scenario written before it parses exactly as it did."""
+    scenario = Scenario.from_mapping(minimal_scenario())
+
+    assert scenario.manoeuvres == ()
+    assert not scenario.build_world().has_manoeuvres
+
+
+def test_manoeuvres_are_parsed_and_paired_with_their_target():
+    scenario = Scenario.from_mapping(
+        with_manoeuvres([{"start_s": 15.0, "end_s": 24.0, "turn_rate_degps": -10.0}])
+    )
+
+    assert len(scenario.manoeuvres) == 1
+    target_id, plan = scenario.manoeuvres[0]
+    assert target_id == 1
+    assert len(plan.segments) == 1
+    assert plan.segments[0].start_s == 15.0
+    assert plan.segments[0].end_s == 24.0
+
+
+def test_turn_rates_are_authored_in_degrees_and_stored_in_radians():
+    """docs/conventions.md section 3: degrees in files a human writes, radians
+    internally. A turn rate is where that rule earns its keep -- nobody has an
+    intuition for 0.17 rad/s, and everybody has one for 10 deg/s.
+    """
+    scenario = Scenario.from_mapping(
+        with_manoeuvres([{"start_s": 1.0, "end_s": 2.0, "turn_rate_degps": 90.0}])
+    )
+
+    _, plan = scenario.manoeuvres[0]
+    assert plan.segments[0].turn_rate_radps == pytest.approx(math.pi / 2.0)
+
+
+def test_an_empty_manoeuvre_list_is_not_recorded_as_a_schedule():
+    """`manoeuvres: []` must be indistinguishable from omitting the key, so the same
+    trajectory comes out either way (SYS-003)."""
+    scenario = Scenario.from_mapping(with_manoeuvres([]))
+
+    assert scenario.manoeuvres == ()
+
+
+def test_an_unknown_key_inside_a_manoeuvre_is_rejected():
+    """The same strictness as everywhere else. `turn_rate_dps` would otherwise be
+    ignored and the required key reported missing a line later, or worse, defaulted.
+    """
+    with pytest.raises(ScenarioError, match="manoeuvres\\[0\\]"):
+        Scenario.from_mapping(
+            with_manoeuvres(
+                [{"start_s": 1.0, "end_s": 2.0, "turn_rate_degps": 10.0, "radius_m": 50.0}]
+            )
+        )
+
+
+@pytest.mark.parametrize("missing", ["start_s", "end_s", "turn_rate_degps"])
+def test_a_manoeuvre_missing_a_required_key_is_rejected(missing):
+    entry = {"start_s": 1.0, "end_s": 2.0, "turn_rate_degps": 10.0}
+    del entry[missing]
+
+    with pytest.raises(ScenarioError, match=missing):
+        Scenario.from_mapping(with_manoeuvres([entry]))
+
+
+def test_a_manoeuvre_that_is_not_a_list_is_rejected():
+    with pytest.raises(ScenarioError, match="must be a list"):
+        Scenario.from_mapping(
+            with_manoeuvres({"start_s": 1.0, "end_s": 2.0, "turn_rate_degps": 10.0})
+        )
+
+
+def test_a_backwards_manoeuvre_interval_is_reported_as_a_scenario_error():
+    """ManoeuvreError is translated to ScenarioError at the boundary, so the CLI
+    reports a configuration problem rather than an unhandled traceback."""
+    with pytest.raises(ScenarioError, match="end_s > start_s"):
+        Scenario.from_mapping(
+            with_manoeuvres([{"start_s": 20.0, "end_s": 10.0, "turn_rate_degps": 10.0}])
+        )
+
+
+def test_overlapping_manoeuvres_are_reported_as_a_scenario_error():
+    with pytest.raises(ScenarioError, match="overlap"):
+        Scenario.from_mapping(
+            with_manoeuvres(
+                [
+                    {"start_s": 10.0, "end_s": 25.0, "turn_rate_degps": 10.0},
+                    {"start_s": 20.0, "end_s": 30.0, "turn_rate_degps": -10.0},
+                ]
+            )
+        )
+
+
+def test_build_world_carries_the_schedule_through():
+    scenario = Scenario.from_mapping(
+        with_manoeuvres([{"start_s": 10.0, "end_s": 19.0, "turn_rate_degps": 10.0}])
+    )
+
+    world = scenario.build_world()
+
+    assert world.has_manoeuvres
+    assert world.manoeuvres[1].turn_rate_at(15.0) == pytest.approx(math.radians(10.0))
+    assert world.manoeuvres[1].turn_rate_at(5.0) == 0.0
