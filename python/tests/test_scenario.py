@@ -368,3 +368,100 @@ def test_build_world_carries_the_schedule_through():
     assert world.has_manoeuvres
     assert world.manoeuvres[1].turn_rate_at(15.0) == pytest.approx(math.radians(10.0))
     assert world.manoeuvres[1].turn_rate_at(5.0) == 0.0
+
+
+# ------------------------------------------------------- scenario H (V0.4)
+
+
+def scenario_h():
+    return Scenario.from_yaml(REPO_ROOT / "config" / "scenarios" / "H_manoeuvring.yaml")
+
+
+def h_trajectory():
+    return [t for state in scenario_h().build_world().run() for t in state.targets]
+
+
+def test_scenario_h_schedules_two_opposing_ninety_degree_turns():
+    """Reads back what the file's comment block claims.
+
+    Four events, not one: a single turn would measure the response to a manoeuvre
+    onset and nothing else, while two opposing turns also exercise recovery, and a
+    bias that cancelled over one turn would not cancel over two.
+    """
+    scenario = scenario_h()
+
+    assert len(scenario.manoeuvres) == 1
+    _, plan = scenario.manoeuvres[0]
+    assert len(plan.segments) == 2
+
+    first, second = sorted(plan.segments, key=lambda s: s.start_s)
+    assert math.degrees(first.turn_rate_radps * first.duration_s) == pytest.approx(-90.0)
+    assert math.degrees(second.turn_rate_radps * second.duration_s) == pytest.approx(90.0)
+    # Opposing, so the heading returns to where it started.
+    assert plan.total_turn_rad() == pytest.approx(0.0, abs=1e-12)
+
+
+def test_scenario_h_returns_to_its_original_heading():
+    trajectory = h_trajectory()
+
+    assert math.degrees(trajectory[-1].heading_rad) == pytest.approx(
+        math.degrees(trajectory[0].heading_rad), abs=1e-6
+    )
+
+
+def test_scenario_h_holds_a_constant_speed():
+    """A coordinated turn rotates the velocity without changing its length, so the
+    manoeuvre is a pure lateral acceleration. If speed drifted, the 1.56 m/s^2 the
+    scenario advertises would be wrong and so would the process noise derived from it.
+    """
+    speeds = [t.speed_mps for t in h_trajectory()]
+
+    assert max(speeds) - min(speeds) < 1e-5
+    assert speeds[0] == pytest.approx(math.hypot(8.0, 4.0))
+
+
+def test_scenario_h_lateral_acceleration_is_what_the_file_claims():
+    """v * w, the quantity the process noise has to account for."""
+    _, plan = scenario_h().manoeuvres[0]
+    speed_mps = h_trajectory()[0].speed_mps
+    turn_rate_radps = abs(plan.segments[0].turn_rate_radps)
+
+    assert speed_mps * turn_rate_radps == pytest.approx(1.56, abs=0.01)
+
+
+def test_scenario_h_stays_in_a_usable_band_around_the_radar():
+    """Geometry was chosen before the scenario was written, and is pinned here.
+
+    Too close and bearing becomes ill-conditioned while the cross-range error
+    collapses; beyond maximum range the target is simply not detected. Either would
+    confound the manoeuvre response with a geometry change, which is the one thing
+    this scenario must not do.
+    """
+    scenario = scenario_h()
+    radar_x, radar_y = scenario.sensors[0].position_m
+    ranges = [math.hypot(t.x_m - radar_x, t.y_m - radar_y) for t in h_trajectory()]
+
+    assert min(ranges) > 100.0, f"target approaches within {min(ranges):.1f} m of the radar"
+    assert max(ranges) < scenario.sensors[0].max_range_m
+
+
+def test_scenario_h_has_no_clutter_so_the_v0_3_tracker_can_score_it():
+    """Data association arrives at V0.5. Clutter here would measure the missing
+    association rather than the filter -- the same reasoning as scenario G.
+    """
+    assert scenario_h().sensors[0].false_alarm_rate_per_scan == 0.0
+
+
+def test_scenario_h_matches_scenario_g_except_for_the_turns():
+    """The comparison V0.4 rests on. If the two scenarios differed in start position,
+    speed, sensor, seed or duration, any change in the measured error could be
+    attributed to that difference instead of to the manoeuvre.
+    """
+    g = Scenario.from_yaml(REPO_ROOT / "config" / "scenarios" / "G_single_clean.yaml")
+    h = scenario_h()
+
+    assert h.seed == g.seed
+    assert h.simulation == g.simulation
+    assert h.targets[0].state.tolist() == g.targets[0].state.tolist()
+    assert h.sensors[0] == g.sensors[0]
+    assert g.manoeuvres == () and h.manoeuvres != ()
