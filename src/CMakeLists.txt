@@ -21,3 +21,13 @@ target_link_libraries(mstt_tracking PUBLIC mstt::core)
 
 mstt_set_target_warnings(mstt_tracking)
 mstt_enable_sanitizers(mstt_tracking)
+
+add_library(mstt_sensors
+    sensors/RadarMeasurementModel.cpp)
+add_library(mstt::sensors ALIAS mstt_sensors)
+
+target_include_directories(mstt_sensors PUBLIC ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(mstt_sensors PUBLIC mstt::core)
+
+mstt_set_target_warnings(mstt_sensors)
+mstt_enable_sanitizers(mstt_sensors)
