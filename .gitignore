@@ -57,3 +57,6 @@ secrets.*
 .idea/
 .vscode/
 *.swp
+
+# Distribution archives built by hand for sharing; reproducible from the repository.
+*.zip

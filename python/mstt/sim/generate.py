@@ -8,8 +8,10 @@ summary of what the sensors actually saw.
 from __future__ import annotations
 
 import math
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
+
+import numpy as np
 
 from mstt.io.measurement_jsonl import (
     FALSE_ALARM_TARGET_ID,
@@ -43,6 +45,20 @@ class RunSummary:
     missed_detections: int
     false_alarms: int
     measurements: int
+
+    manoeuvre_intervals: dict[int, tuple[dict[str, float], ...]] = field(default_factory=dict)
+    """When each target manoeuvred, keyed by target id (V0.4).
+
+    Scoring information, like measurement_truth.csv: it describes what the world did,
+    not what the sensors reported, and the tracking engine never reads it. Recorded
+    here so a run directory stays self-describing -- the V0.4 finding that estimation
+    consistency differs sharply between straight flight and turns can only be
+    reproduced if the scorer knows which samples belong to which phase, and requiring
+    the originating scenario file for that would make the run not reproducible on its
+    own.
+
+    Empty for every scenario before V0.4, so the field is additive.
+    """
 
     @property
     def detection_rate(self) -> float:
@@ -121,6 +137,19 @@ def generate_run(scenario: Scenario, out_dir: Path | str) -> RunSummary:
         scenario_name=scenario.name,
         seed=scenario.seed,
         sensor_positions={s.sensor_id: tuple(s.position_m) for s in scenario.sensors},
+        manoeuvre_intervals={
+            target_id: tuple(
+                {
+                    "start_s": segment.start_s,
+                    "end_s": segment.end_s,
+                    # Degrees on the way out, matching how the scenario author wrote
+                    # it, because this file is read by people as well as by scripts.
+                    "turn_rate_degps": float(np.degrees(segment.turn_rate_radps)),
+                }
+                for segment in plan.segments
+            )
+            for target_id, plan in scenario.manoeuvres
+        },
         timesteps=world.step_count,
         truth_rows=truth_rows,
         scans=scans,

@@ -2,11 +2,22 @@
 # failure names the specific test rather than reporting that "the test binary failed".
 
 add_executable(mstt_unit_tests
-    unit/test_frames.cpp)
+    unit/test_frames.cpp
+    unit/test_kalman_filter.cpp
+    unit/test_kalman_golden_vectors.cpp
+    unit/test_measurement_io.cpp
+    unit/test_radar_measurement_model.cpp)
 
 target_link_libraries(mstt_unit_tests PRIVATE
     mstt::core
+    mstt::sensors
+    mstt::tracking
     GTest::gtest_main)
+
+# tests/ is on the include path so that unit tests can include "support/CsvTable.hpp".
+# Test helpers are deliberately not under include/: they are not part of the engine's
+# public interface and must not be installable alongside it.
+target_include_directories(mstt_unit_tests PRIVATE ${PROJECT_SOURCE_DIR}/tests)
 
 # Golden vectors are located by absolute path at compile time rather than relative to
 # the working directory, so the tests pass whether run from the build directory, the

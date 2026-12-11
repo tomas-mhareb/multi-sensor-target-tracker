@@ -253,3 +253,310 @@ exactly the distinction the check needs to make. It also moved from a CI shell s
 
 The two tolerances must be kept equal. A tighter one on either side would reject
 differences the other accepts.
+
+---
+
+## ADR-009 — The Python reference filter is kept, not deleted
+
+**Status:** Accepted · V0.3 · partially supersedes ADR-006
+
+**Context.** ADR-006 stated that the Kalman filter would be prototyped in Python,
+its output frozen as golden vectors, and the prototype then deleted, so that two
+parallel implementations were never maintained.
+
+**Decision.** `python/mstt/tracking/` is kept permanently as the *reference*
+implementation. The clause of ADR-006 requiring its deletion is withdrawn. Everything
+else in ADR-006 stands: Python remains test equipment, C++ remains the product, and
+no Python code runs on the real-time path.
+
+**Reasoning.** Two things changed between writing ADR-006 and implementing it.
+
+ADR-008 made silent divergence impossible. The hazard ADR-006 guarded against was two
+implementations drifting apart unnoticed. ADR-008 verifies the contract in both
+directions -- `golden == Python` and `C++ == golden` -- so a divergence fails a test
+rather than passing quietly. The reason to delete the reference was removed by a
+decision taken for an unrelated purpose.
+
+And deleting it would make the golden vectors unmaintainable. A committed file of
+numbers with no means of regenerating it is not a reference; it is a fossil. Any
+deliberate change -- a different Q model, a third state dimension, an extra state
+element at V0.9 -- would then require the vectors to be recomputed by whatever tool
+could be assembled at the time, which is exactly how a verification artifact loses
+its authority.
+
+**Options considered.**
+
+| Option | Assessment |
+|---|---|
+| Delete the prototype as originally decided | Rejected — makes the golden vectors unregenerable and discards the only independent check on the C++ |
+| Keep it as a maintained second product | Rejected — this is the duplication ADR-006 correctly forbids |
+| Keep it as a reference, verified by the golden vectors, with no production role | **Accepted** |
+
+**Consequence.** The reference and the engine are a pair, and the golden vectors are
+the contract between them. The Python filter is permitted to be slower, to allocate
+freely, and to prefer clarity to efficiency, because nothing times it. It is not
+permitted to disagree with the C++ beyond `1e-12`.
+
+---
+
+## ADR-010 — Continuous-time process noise, not the discrete piecewise-constant model
+
+**Status:** Accepted · V0.3
+
+**Context.** Q expresses how far a real target departs from the constant-velocity
+model over one prediction interval. Both standard formulations model that departure
+as a random acceleration, and they differ in how the acceleration behaves within a
+step.
+
+**Options.**
+
+| Option | Per-axis Q | Assessment |
+|---|---|---|
+| Discrete, piecewise-constant acceleration | `q * [[dt⁴/4, dt³/2], [dt³/2, dt²]]` | Rejected — see below |
+| Continuous white-noise acceleration | `q * [[dt³/3, dt²/2], [dt²/2, dt]]` | **Accepted** |
+| Tune a fixed Q by hand per scenario | — | Rejected — unfalsifiable, and unverifiable by NIS |
+
+**Decision.** The continuous white-noise-acceleration model, with intensity `q` in
+m²/s³, applied independently per axis.
+
+**Reasoning.** The continuous model is exactly additive under subdivision: predicting
+one interval of `dt` gives the same covariance as predicting `n` intervals of `dt/n`.
+The discrete model does not. Predicting a single 0.2 s step under the discrete model
+yields exactly **1.6 times** the position variance of two 0.1 s steps — a figure
+computed from the formula in
+`test_kalman.py::test_the_discrete_model_would_not_be_invariant_and_differs_by_a_factor_of_1_6`
+rather than quoted.
+
+That property is decisive here because of ADR-001. The engine runs one update per
+measurement timestamp, so the interval is not fixed: it stretches whenever a detection
+is missed, and from V0.9 the camera and the radar will deliver measurements on
+different cadences. Under the discrete model the same physical motion would produce a
+different covariance depending on how the timeline happened to be divided, and two
+sensors at different rates would disagree about how uncertain the same target is.
+Neither is defensible, and neither would be visible on a plot.
+
+The off-diagonal `dt²/2` term is part of the decision, not an artifact. An unmodelled
+acceleration corrupts position and velocity together; a diagonal Q would assert they
+go wrong independently and would cost the filter its ability to correct velocity from
+position.
+
+**Consequence.** `q` is a single scalar per scenario, with physical units, chosen so
+that NIS averages its expected value rather than so the plot looks tidy. SYS-006 is
+what makes that choice checkable. Invariance is asserted directly by two tests, for
+halves and for 2, 3, 5 and 10 pieces.
+
+---
+
+## ADR-011 — Joseph-form covariance update
+
+**Status:** Accepted · V0.3
+
+**Context.** The posterior covariance can be written two ways:
+
+```
+short:   P = (I - K H) P
+Joseph:  P = (I - K H) P (I - K H)' + K R K'
+```
+
+They are algebraically identical when K is exactly the optimal gain and the arithmetic
+is exact.
+
+**Decision.** The Joseph form, followed by an explicit symmetrization
+`P = (P + P') / 2`.
+
+**Reasoning.** Neither precondition holds in practice. In floating point the short
+form loses symmetry step by step, and the loss accumulates: it can end in a negative
+variance on the diagonal, which is not a covariance at all. Nothing raises an error
+when that happens. The track continues, the Mahalanobis gating distance introduced at
+V0.5 becomes meaningless, and the filter can diverge while still producing plausible
+output — the failure mode this project is least able to detect by looking.
+
+Both terms of the Joseph form are symmetric and positive-semidefinite by construction,
+so rounding degrades the result gracefully rather than destroying its structure. It
+also stays better behaved when K is *not* optimal, which matters once V0.5 begins
+making association decisions that can be wrong.
+
+The cost is two additional matrix products per update, on 4×4 matrices. SYS-007 allows
+10 ms for ten targets; this is not where that budget goes.
+
+**Consequence.** `test_kalman.py` asserts that P remains exactly symmetric and
+positive definite across 2000 predict/update cycles, and separately that the Joseph
+form agrees with the short form at the optimal gain — which proves the longer
+expression was transcribed correctly, the reason to prefer it being numerical rather
+than algebraic. The C++ implementation uses the identical form; the golden vectors
+would not agree otherwise.
+
+---
+
+## ADR-012 — nlohmann/json for the measurement stream, parsed in insertion order
+
+**Status:** Accepted · V0.3
+
+**Context.** ADR-005 froze the measurement schema as JSON Lines, so the C++ engine
+needs a JSON reader. It had none.
+
+**Options.**
+
+| Option | Pros | Cons |
+|---|---|---|
+| Hand-written parser for this one schema | No dependency; nothing unused is compiled | Rejected — the schema is frozen but not trivial (nested object, nested array of arrays, string escaping, number formats), and a parser is a classic source of quiet off-by-one and precision bugs. This project's purpose is the tracking, and a bug here would be debugged as a tracking bug |
+| RapidJSON | Fastest; SAX parsing avoids building a document | Rejected — the performance that justifies it is not needed. Reading is excluded from the SYS-007 cycle measurement, and ADR-005 says file replay is a transport adapter to be replaced by UDP. Its API also costs more to read |
+| nlohmann/json | Ubiquitous, header-only, obvious API, good diagnostics | **Accepted** |
+
+**Decision.** nlohmann/json, pinned to `v3.11.3` by `FetchContent` with `SYSTEM`,
+linked `PRIVATE` to `mstt::io`.
+
+**Reasoning.** Parsing is not on the critical path and not the subject of this
+project, so the criterion is reading cost and diagnostic quality rather than
+throughput. `v3.11.3` rather than the newest release for the reason Eigen is pinned at
+3.4.0 (ADR-007): it is what Ubuntu 24.04 ships as `nlohmann-json3-dev`, so the fetched
+build and a future system build compile the same sources.
+
+`PRIVATE` matters. The library appears nowhere in `mstt/io`'s public headers, so no
+consumer compiles a 25,000-line header, and the parser can be replaced without
+touching a single caller.
+
+**The order-preserving type is the substance of this decision, not a detail.**
+`nlohmann::json` stores objects in a `std::map` and hands keys back alphabetically. A
+radar measurement is written `{"range_m": ..., "bearing_rad": ...}`, and the schema
+states that `values` is ordered as the covariance rows are ordered. Sorted
+alphabetically, `bearing_rad` comes first — so the default type would pair `4 m²` of
+range variance with a bearing in radians on **every measurement in the file**.
+
+That failure has no symptom at the point of the mistake. The resulting matrix is still
+symmetric and still positive definite; it is a perfectly valid covariance about the
+wrong two quantities. The filter would run, the covariance would shrink, the output
+would look like a track, and the track would be meaningless. The engine therefore
+parses with `nlohmann::ordered_json`, and the expected order is checked again where the
+measurement model is applied — two independent guards, because this is the single
+cheapest way to produce confident nonsense in the whole system.
+
+**Consequence.** `mstt::io` is the only module that knows the input is JSON.
+`test_measurement_io.cpp` asserts the value order survives a round trip, and the
+tracker rejects a swapped pair outright.
+
+---
+
+## ADR-013 — The coordinated-turn model lives in the simulator, not in the filter
+
+**Status:** Accepted · V0.4
+
+**Context.** V0.3 could not tune the process noise intensity `q`, because scenario G's
+target flies an exactly constant-velocity path: with no unmodelled acceleration there
+is no model error for `Q` to represent, `Q` contributes 0.004% of the innovation
+covariance, and the NIS statistic is blind to `q`. V0.4 introduces a manoeuvring
+target to supply the missing model error.
+
+**Options.**
+
+| Option | Assessment |
+|---|---|
+| Coordinated turn — constant turn rate, speed preserved | **Accepted** |
+| Piecewise-constant acceleration segments | Rejected — the target would speed up and slow down, so the manoeuvre's magnitude would be confounded with a speed change, and it is not what a turning aircraft does |
+| Waypoint following with a guidance loop | Rejected — realistic, and introduces a control law to debug and tune. The trajectory would no longer have a closed form, so truth would be a discretization rather than an exact solution, which costs SYS-003 its exactness argument |
+
+**Decision.** A coordinated turn, scheduled per target over half-open time intervals.
+The transition matrix is the exact solution of the model over the step, so truth
+follows the arc rather than the chord and subdividing the timestep changes nothing.
+
+**The filter does not get this model.** It continues to assume constant velocity while
+the simulated target turns. That asymmetry is the entire purpose of V0.4: the question
+is how a constant-velocity filter copes with model error it was never told about, and
+giving the filter the simulator's model would answer a different and much easier
+question.
+
+**Reasoning.** A coordinated turn rotates the velocity vector at a constant rate
+without changing its magnitude, so the manoeuvre is a pure lateral acceleration of
+`v·ω` — one number, stated in the scenario, directly comparable to the acceleration
+`q` is supposed to represent. It is also the canonical manoeuvre model in the tracking
+literature and the model an interacting-multiple-model filter would carry, so nothing
+here is thrown away if that is built later.
+
+**Consequence.** The formula is written through `sinc` rather than as
+`sin(a)/ω` and `(1 − cos a)/ω` directly. Evaluated naively the first divides by zero at
+`ω = 0` and the second cancels away every significant digit for small `a`. Using
+`sin(a)/ω = Δt·sinc(a/π)` and `(1 − cos a)/ω = Δt·(a/2)·sinc(a/2π)²` is exact at
+`ω = 0` and well conditioned near it, with no branch — a tolerance branch would make
+the model discontinuous at whatever the tolerance happened to be, visible as a step in
+the trajectory.
+
+---
+
+## ADR-014 — Keep q = 0.5 m²/s³, and record that no single value is consistent
+
+**Status:** Accepted · V0.4
+
+**Context.** V0.3 set `q = 0.5 m²/s³` on physical grounds — roughly 0.7 m/s² of
+one-sigma unmodelled acceleration — and recorded that the choice could not be
+validated, because scenario G contains no manoeuvre. Scenario H supplies one: two
+opposing 90° turns at 10 °/s, a sustained lateral acceleration of 1.56 m/s².
+
+**What was measured.** Every figure below is from `docs/test-results.md`, V0.4.
+
+With a manoeuvre present, NIS finally has leverage. On scenario G, sweeping `q` over
+500× moved the mean NIS from 1.90 to 1.83. On scenario H the same statistic runs from
+2.52 at `q = 0.1` (+6.2 standard errors, overconfident) through 2.00 at `q = 0.5`
+(+0.03 s.e.) to 1.78 at `q = 20` (−2.6 s.e.).
+
+**NIS selects `q ≈ 0.51`.** The prediction made before measuring — `q ≈ σ_a² = 2.44`
+from the peak lateral acceleration — was wrong by a factor of five. The mean-square
+acceleration over the run, `σ_a²` × the 30% duty cycle of the turns, gives 0.73, which
+is within 1.4× of the measured value. **The white-noise-acceleration intensity should
+be matched to the mean-square acceleration over a run, not to the peak.**
+
+**Decision.** `q = 0.5 m²/s³` is retained unchanged.
+
+**Reasoning.** Position RMSE on H is minimised near `q = 2.4` (1.852 m against 2.142 m
+at `q = 0.5`), so there appears to be a trade. There is not. Cross-checking both
+candidates on both scenarios settles it:
+
+| q | G position RMSE | H position RMSE | G NIS dev | H NIS dev |
+|---|---|---|---|---|
+| **0.5** | **1.807 m** | 2.142 m | −1.53 s.e. | **+0.03 s.e.** |
+| 2.4 | 2.168 m | **1.852 m** | −1.83 s.e. | −1.58 s.e. |
+
+`q = 2.4` buys 0.29 m on H and gives back 0.36 m on G, while being less consistent on
+both. It is worse on average and less honest. There is no trade to make.
+
+The deeper reason to prefer NIS over RMSE for this choice: **NIS can be computed on
+real sensor data and RMSE cannot.** Tuning by RMSE means tuning against something the
+system will never have in the field, and a tuning procedure that cannot be repeated on
+real data is not a procedure.
+
+**The part that matters more than the value.** A second statistic, NEES, was added at
+V0.4 and tells a different story. NEES compares the estimation error against the
+reported covariance; NIS compares the innovation against its predicted size. On
+scenario H, split by flight phase:
+
+| Phase | NIS | NEES (expected 4.0) | Verdict |
+|---|---|---|---|
+| Straight, 42 s | 1.88 | 3.09 (−6.0 s.e.) | underconfident |
+| Turning, 18 s | 2.09 | 9.19 (+24.1 s.e.) | **overconfident by 2.3×** |
+
+**SYS-006 passes in both phases while the covariance is wrong by a factor of 2.3
+during the turns.** NIS is necessary and not sufficient: a filter that lags a
+manoeuvring target keeps producing innovations consistent with `S` while its estimate
+sits well away from the truth.
+
+And no single `q` fixes it. Bisecting for the value that makes each phase's NEES equal
+4:
+
+| Phase | q for NEES = 4 |
+|---|---|
+| Straight | **0.280 m²/s³** |
+| Turning | **1.170 m²/s³** |
+
+A **factor of 4.18 apart**. At the straight-optimal value the turns are 4.3× too
+confident (NEES 17.3); at the turn-optimal value the straight legs are 1.6× too
+uncertain (NEES 2.50). This is not a tuning failure — it is a measured demonstration
+that a single-model constant-velocity filter cannot be consistent on a target that
+both cruises and manoeuvres.
+
+**Consequence.** `q` stays at 0.5, chosen by the only criterion that works without
+ground truth, and SYS-014 is opened as a requirement the current filter does not meet,
+with the 4.18× ratio recorded as the reason. The remedy is a manoeuvre-adaptive filter
+— an interacting-multiple-model bank running a constant-velocity and a
+coordinated-turn model together — which is deferred rather than built, because the
+case for it is now a measurement rather than an opinion and can be revisited with
+evidence. The coordinated-turn model it would need already exists in
+`mstt.sim.motion`.
