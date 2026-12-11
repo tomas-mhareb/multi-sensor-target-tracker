@@ -18,9 +18,11 @@ from mstt.analysis.metrics import (
     assign_tracks_to_targets,
     consistency_metrics,
     error_metrics,
+    estimation_consistency,
     evaluate_run,
     load_truth,
     measurement_baseline,
+    read_manoeuvre_intervals,
 )
 from mstt.io.track_jsonl import TrackEstimate
 
@@ -371,3 +373,248 @@ def test_load_truth_rejects_an_empty_file(tmp_path):
 
     with pytest.raises(ValueError, match="no truth rows"):
         load_truth(path)
+
+
+# ---------------------------------------------- estimation consistency (V0.4)
+
+
+def nees_estimates(count, error_scale, covariance=None, t_start=0.0, dt=0.1):
+    """Estimates displaced from a truth of zero by a fixed amount per axis."""
+    covariance = np.eye(4) if covariance is None else covariance
+    return [
+        estimate(
+            round(t_start + i * dt, 6),
+            [error_scale, error_scale, error_scale, error_scale],
+            covariance=covariance,
+        )
+        for i in range(count)
+    ]
+
+
+def zero_truth(estimates):
+    return {(1, round(e.t_s, 6)): np.zeros(4) for e in estimates}
+
+
+def test_a_perfectly_consistent_filter_scores_four():
+    """Four state elements each one sigma out gives NEES = 4, the expectation."""
+    estimates = nees_estimates(100, 1.0)
+
+    metrics = estimation_consistency(estimates, zero_truth(estimates), {1: 1})
+
+    assert metrics.degrees_of_freedom == 4
+    assert metrics.mean_nees == pytest.approx(4.0)
+    assert metrics.mean_nees_deviation_se == pytest.approx(0.0)
+    assert metrics.is_consistent
+    assert metrics.verdict == "consistent"
+
+
+def test_an_overconfident_filter_is_named_as_such():
+    """The estimate is three sigma out while P says one. NEES = 36 against 4."""
+    estimates = nees_estimates(100, 3.0)
+
+    metrics = estimation_consistency(estimates, zero_truth(estimates), {1: 1})
+
+    assert metrics.mean_nees == pytest.approx(36.0)
+    assert not metrics.is_consistent
+    assert metrics.verdict == "overconfident"
+
+
+def test_an_underconfident_filter_is_named_as_such():
+    estimates = nees_estimates(100, 0.2)
+
+    metrics = estimation_consistency(estimates, zero_truth(estimates), {1: 1})
+
+    assert metrics.mean_nees == pytest.approx(4.0 * 0.04)
+    assert not metrics.is_consistent
+    assert metrics.verdict == "underconfident"
+
+
+def test_the_interval_on_the_mean_narrows_with_more_samples():
+    """k +/- z*sqrt(2k/n). Ten times the samples should narrow it by sqrt(10)."""
+    few = estimation_consistency(
+        nees_estimates(100, 1.0), zero_truth(nees_estimates(100, 1.0)), {1: 1}
+    )
+    many = estimation_consistency(
+        nees_estimates(1000, 1.0), zero_truth(nees_estimates(1000, 1.0)), {1: 1}
+    )
+
+    width_few = few.interval_on_the_mean[1] - few.interval_on_the_mean[0]
+    width_many = many.interval_on_the_mean[1] - many.interval_on_the_mean[0]
+    assert width_few / width_many == pytest.approx(math.sqrt(10.0), rel=1e-9)
+
+
+def test_the_standard_error_matches_the_closed_form():
+    """A chi-squared variable with k dof has variance 2k."""
+    estimates = nees_estimates(200, 1.0)
+
+    metrics = estimation_consistency(estimates, zero_truth(estimates), {1: 1})
+
+    assert metrics.mean_nees_standard_error == pytest.approx(math.sqrt(8.0 / 200.0))
+
+
+def test_the_phase_split_separates_straight_flight_from_turns():
+    """The split that makes the V0.4 finding visible.
+
+    Averaged over a run that is mostly straight, a serious inconsistency during the
+    turns is diluted into something that looks tolerable. Here the turn samples are
+    four sigma out and the straight ones one sigma; the whole-run average hides both.
+    """
+    straight = nees_estimates(80, 1.0, t_start=0.0)
+    turning = nees_estimates(80, 4.0, t_start=20.0)
+    estimates = straight + turning
+    truth = zero_truth(estimates)
+    intervals = [(20.0, 40.0)]
+
+    whole = estimation_consistency(estimates, truth, {1: 1}, manoeuvre_intervals=intervals)
+    flat = estimation_consistency(
+        estimates, truth, {1: 1}, phase="straight", manoeuvre_intervals=intervals
+    )
+    turn = estimation_consistency(
+        estimates, truth, {1: 1}, phase="manoeuvring", manoeuvre_intervals=intervals
+    )
+
+    assert flat.samples == 80 and turn.samples == 80
+    assert flat.mean_nees == pytest.approx(4.0)
+    assert turn.mean_nees == pytest.approx(64.0)
+    assert whole.mean_nees == pytest.approx(34.0)
+    assert flat.is_consistent and not turn.is_consistent
+
+
+def test_init_rows_are_excluded_from_nees():
+    """An init row's covariance is the initiation prior, not a filtered estimate.
+
+    Its error is dominated by the 20 m/s velocity prior, so including it would make
+    the statistic a measurement of the prior rather than of the filter.
+    """
+    estimates = [estimate(0.0, [100.0, 0.0, 0.0, 0.0], kind="init")] + nees_estimates(
+        100, 1.0, t_start=0.1
+    )
+    truth = zero_truth(estimates)
+
+    metrics = estimation_consistency(estimates, truth, {1: 1})
+
+    assert metrics.samples == 100
+    assert metrics.mean_nees == pytest.approx(4.0)
+
+
+def test_a_settling_window_applies_to_nees_as_well():
+    estimates = nees_estimates(50, 10.0, t_start=0.0) + nees_estimates(100, 1.0, t_start=5.0)
+    truth = zero_truth(estimates)
+
+    metrics = estimation_consistency(estimates, truth, {1: 1}, since_s=5.0)
+
+    assert metrics.samples == 100
+    assert metrics.mean_nees == pytest.approx(4.0)
+
+
+def test_nees_refuses_a_sample_too_small_for_the_approximation():
+    """Reporting an interval from an approximation that does not hold would be worse
+    than reporting nothing: it would look like a measurement."""
+    estimates = nees_estimates(10, 1.0)
+
+    with pytest.raises(ValueError, match="at least 30"):
+        estimation_consistency(estimates, zero_truth(estimates), {1: 1})
+
+
+def test_nees_rejects_an_unknown_phase():
+    estimates = nees_estimates(50, 1.0)
+
+    with pytest.raises(ValueError, match="unknown phase"):
+        estimation_consistency(estimates, zero_truth(estimates), {1: 1}, phase="cruising")
+
+
+def test_a_phase_split_without_intervals_is_rejected():
+    """Silently returning the whole run would report a straight-flight figure that
+    included the turns."""
+    estimates = nees_estimates(50, 1.0)
+
+    with pytest.raises(ValueError, match="requires manoeuvre_intervals"):
+        estimation_consistency(estimates, zero_truth(estimates), {1: 1}, phase="straight")
+
+
+def test_read_manoeuvre_intervals_returns_empty_for_a_straight_run(tmp_path):
+    """Every scenario before V0.4 has no such field, so the reader must tolerate it."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run_summary.json").write_text(json.dumps({"scenario_name": "G"}))
+
+    assert read_manoeuvre_intervals(run_dir) == ()
+
+
+def test_read_manoeuvre_intervals_collects_every_targets_turns(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run_summary.json").write_text(
+        json.dumps(
+            {
+                "manoeuvre_intervals": {
+                    "1": [{"start_s": 15.0, "end_s": 24.0, "turn_rate_degps": -10.0}],
+                    "2": [{"start_s": 5.0, "end_s": 9.0, "turn_rate_degps": 20.0}],
+                }
+            }
+        )
+    )
+
+    assert sorted(read_manoeuvre_intervals(run_dir)) == [(5.0, 9.0), (15.0, 24.0)]
+
+
+def test_evaluate_run_reports_nees_for_every_phase_of_a_manoeuvring_run(tmp_path):
+    truth_rows = [(round(i * 0.1, 6), 1, 0.0, 0.0, 0.0, 0.0) for i in range(101)]
+    records = [track_record(0.0, [0.0, 0.0, 0.0, 0.0], kind="init", meas_id=0)] + [
+        track_record(round(i * 0.1, 6), [1.0, 1.0, 1.0, 1.0], meas_id=i) for i in range(1, 101)
+    ]
+    measurements = [
+        {
+            "meas_id": i,
+            "t_s": round(i * 0.1, 6),
+            "sensor_id": "radar_0",
+            "sensor_type": "radar",
+            "frame": "polar",
+            "values": {"range_m": 2.0, "bearing_rad": 0.0},
+            "covariance": [[4.0, 0.0], [0.0, 0.0003]],
+        }
+        for i in range(1, 101)
+    ]
+    run_dir = write_run(
+        tmp_path, truth_rows, records, measurements, [(i, 1) for i in range(1, 101)]
+    )
+    (run_dir / "run_summary.json").write_text(
+        json.dumps(
+            {
+                "sensor_positions": {"radar_0": [0.0, 0.0]},
+                "manoeuvre_intervals": {"1": [{"start_s": 5.0, "end_s": 8.0}]},
+            }
+        )
+    )
+
+    metrics = evaluate_run(run_dir, settling_s=0.0)
+
+    assert [e.phase for e in metrics.estimation] == ["all", "straight", "manoeuvring"]
+    assert sum(e.samples for e in metrics.estimation[1:]) == metrics.estimation[0].samples
+    assert "is_consistent" in metrics.as_dict()["estimation"][0]
+
+
+def test_evaluate_run_reports_only_the_whole_run_phase_for_a_straight_scenario(tmp_path):
+    truth_rows = [(round(i * 0.1, 6), 1, 0.0, 0.0, 0.0, 0.0) for i in range(101)]
+    records = [track_record(0.0, [0.0, 0.0, 0.0, 0.0], kind="init", meas_id=0)] + [
+        track_record(round(i * 0.1, 6), [1.0, 1.0, 1.0, 1.0], meas_id=i) for i in range(1, 101)
+    ]
+    measurements = [
+        {
+            "meas_id": i,
+            "t_s": round(i * 0.1, 6),
+            "sensor_id": "radar_0",
+            "sensor_type": "radar",
+            "frame": "polar",
+            "values": {"range_m": 2.0, "bearing_rad": 0.0},
+            "covariance": [[4.0, 0.0], [0.0, 0.0003]],
+        }
+        for i in range(1, 101)
+    ]
+    run_dir = write_run(
+        tmp_path, truth_rows, records, measurements, [(i, 1) for i in range(1, 101)]
+    )
+
+    metrics = evaluate_run(run_dir, settling_s=0.0)
+
+    assert [e.phase for e in metrics.estimation] == ["all"]

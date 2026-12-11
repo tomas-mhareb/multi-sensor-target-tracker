@@ -18,6 +18,7 @@ import numpy as np
 import yaml
 
 from mstt.sensors.radar import RadarConfig, RadarSensor
+from mstt.sim.manoeuvre import ManoeuvreError, ManoeuvrePlan, TurnSegment
 from mstt.sim.target import Target
 from mstt.sim.world import World
 
@@ -56,6 +57,13 @@ class Scenario:
     targets: tuple[Target, ...]
     sensors: tuple[RadarConfig, ...] = ()
     seed: int | None = None
+    manoeuvres: tuple[tuple[int, ManoeuvrePlan], ...] = ()
+    """Manoeuvre schedules as ``(target_id, plan)`` pairs (V0.4).
+
+    Pairs rather than a tuple parallel to ``targets``, so the association is stated in
+    the data instead of carried by index, and rather than a dict so the scenario stays
+    immutable. Targets that fly straight are omitted entirely.
+    """
 
     @classmethod
     def from_yaml(cls, path: Path | str) -> Scenario:
@@ -118,8 +126,14 @@ class Scenario:
         if not isinstance(targets_raw, list) or not targets_raw:
             raise ScenarioError(f"{source}: 'targets' must be a non-empty list")
 
-        targets = tuple(
+        parsed_targets = [
             _parse_target(entry, f"{source}: targets[{i}]") for i, entry in enumerate(targets_raw)
+        ]
+        targets = tuple(target for target, _ in parsed_targets)
+        manoeuvres = tuple(
+            (target.target_id, plan)
+            for target, plan in parsed_targets
+            if plan is not None and not plan.is_straight
         )
 
         sensors = tuple(
@@ -146,6 +160,7 @@ class Scenario:
             targets=targets,
             sensors=sensors,
             seed=seed,
+            manoeuvres=manoeuvres,
         )
 
     def build_world(self) -> World:
@@ -154,6 +169,7 @@ class Scenario:
             targets=list(self.targets),
             dt_s=self.simulation.timestep_s,
             duration_s=self.simulation.duration_s,
+            plans=dict(self.manoeuvres),
         )
 
     def build_sensors(self) -> list[RadarSensor]:
@@ -175,23 +191,70 @@ class Scenario:
         ]
 
 
-def _parse_target(entry: object, context: str) -> Target:
+def _parse_target(entry: object, context: str) -> tuple[Target, ManoeuvrePlan]:
     if not isinstance(entry, Mapping):
         raise ScenarioError(f"{context}: must be a mapping, got {_type_name(entry)}")
 
     _check_keys(
-        entry, required={"id", "position_m", "velocity_mps"}, optional=set(), context=context
+        entry,
+        required={"id", "position_m", "velocity_mps"},
+        optional={"manoeuvres"},
+        context=context,
     )
 
     target_id = entry["id"]
     if not isinstance(target_id, int) or isinstance(target_id, bool):
         raise ScenarioError(f"{context}: 'id' must be an integer, got {target_id!r}")
 
-    return Target.from_position_velocity(
+    target = Target.from_position_velocity(
         target_id=target_id,
         position_m=_require_pair(entry, "position_m", context),
         velocity_mps=_require_pair(entry, "velocity_mps", context),
     )
+    return target, _parse_manoeuvres(entry.get("manoeuvres"), context)
+
+
+def _parse_manoeuvres(raw: object, context: str) -> ManoeuvrePlan:
+    """Validate a target's optional manoeuvre list (V0.4).
+
+    Turn rates are authored in **degrees per second** and converted to radians here.
+    Degrees in files a human writes, radians internally -- docs/conventions.md section
+    3. A turn rate is one of the few quantities where that rule earns its keep: nobody
+    has an intuition for 0.17 rad/s, and everybody has one for 10 deg/s.
+    """
+    if raw is None:
+        return ManoeuvrePlan()
+    if not isinstance(raw, list):
+        raise ScenarioError(f"{context}: 'manoeuvres' must be a list, got {_type_name(raw)}")
+
+    segments = []
+    for index, entry in enumerate(raw):
+        where = f"{context}: manoeuvres[{index}]"
+        if not isinstance(entry, Mapping):
+            raise ScenarioError(f"{where}: must be a mapping, got {_type_name(entry)}")
+        _check_keys(
+            entry,
+            required={"start_s", "end_s", "turn_rate_degps"},
+            optional=set(),
+            context=where,
+        )
+        try:
+            segments.append(
+                TurnSegment(
+                    start_s=_require_float(entry, "start_s", where),
+                    end_s=_require_float(entry, "end_s", where),
+                    turn_rate_radps=float(
+                        np.radians(_require_float(entry, "turn_rate_degps", where))
+                    ),
+                )
+            )
+        except ManoeuvreError as exc:
+            raise ScenarioError(f"{where}: {exc}") from exc
+
+    try:
+        return ManoeuvrePlan(tuple(segments))
+    except ManoeuvreError as exc:
+        raise ScenarioError(f"{context}: {exc}") from exc
 
 
 def _parse_sensor(entry: object, context: str) -> RadarConfig:

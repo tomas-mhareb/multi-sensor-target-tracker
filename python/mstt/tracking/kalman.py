@@ -46,6 +46,9 @@ from mstt.sim.motion import IDX_VX, IDX_VY, IDX_X, IDX_Y, STATE_DIM, constant_ve
 NIS_DOF_POSITION = 2
 """Degrees of freedom of the NIS statistic for a 2D position measurement."""
 
+NEES_DOF = STATE_DIM
+"""Degrees of freedom of the NEES statistic: one per state element."""
+
 
 def process_noise_cv(dt_s: float, intensity_mps3: float) -> np.ndarray:
     """Process noise covariance Q for the continuous white-noise-acceleration model.
@@ -185,6 +188,95 @@ def chi_squared_two_dof_interval(confidence: float = 0.95) -> tuple[float, float
         raise ValueError(f"confidence must lie in (0, 1), got {confidence!r}")
     tail = (1.0 - confidence) / 2.0
     return -2.0 * math.log(1.0 - tail), -2.0 * math.log(tail)
+
+
+def normalized_estimation_error_squared(error: np.ndarray, covariance: np.ndarray) -> float:
+    """NEES: the squared estimation error measured in units of its own covariance.
+
+    ``nees = (x_hat - x_true)' P^-1 (x_hat - x_true)``. If the filter's covariance is
+    an honest description of how wrong its *estimate* is, this is a chi-squared sample
+    with one degree of freedom per state element, so its long-run mean is 4.
+
+    **This is not the same check as NIS, and the difference matters.** NIS compares
+    each innovation against the size the filter predicted for it, one step ahead, in
+    measurement space. NEES compares the actual estimation error against P, in state
+    space. A filter can pass NIS and fail NEES: if it lags a manoeuvring target, each
+    individual one-step prediction can still be consistent with S while the estimate
+    itself is systematically displaced and P does not say so. That was measured at
+    V0.4 -- NIS 2.09 against an expected 2.0 while NEES was 9.19 against an expected
+    4.0, during the same turns.
+
+    The cost is that NEES needs ground truth, so unlike NIS it cannot run against real
+    sensor data. In simulation there is truth, so there is no reason not to check it.
+
+    Args:
+        error: ``x_hat - x_true``, the signed estimation error.
+        covariance: The filter's P at the same instant.
+    """
+    error = np.asarray(error, dtype=np.float64)
+    covariance = np.asarray(covariance, dtype=np.float64)
+    return float(error @ np.linalg.solve(covariance, error))
+
+
+def chi_squared_interval(degrees_of_freedom: int, confidence: float = 0.95) -> tuple[float, float]:
+    """Two-sided chi-squared interval for any **even** number of degrees of freedom.
+
+    For even ``k = 2m`` the CDF has a closed form with no special functions::
+
+        F(x) = 1 - exp(-x/2) * sum_{j=0}^{m-1} (x/2)^j / j!
+
+    It is not invertible in closed form beyond ``k = 2``, so the quantile is found by
+    bisection on that expression. Bisection rather than Newton because the derivative
+    adds code to gain iterations that are not worth having: fifty halvings of a
+    bracket already reach machine precision, and the whole call happens once per run.
+
+    Only even degrees of freedom are supported, which covers every statistic this
+    project computes: NIS over a 2D measurement, and NEES over a 4-element state. An
+    odd case would need the incomplete gamma function and a dependency to go with it,
+    and would be added when something needs it rather than in advance.
+
+    Args:
+        degrees_of_freedom: Positive and even.
+        confidence: Central probability mass to enclose, strictly between 0 and 1.
+
+    Returns:
+        ``(lower, upper)`` bounds. For 2 degrees of freedom this agrees with
+        :func:`chi_squared_two_dof_interval`, which is asserted by a test -- the
+        analytic result is the check on the iterative one.
+    """
+    if degrees_of_freedom <= 0 or degrees_of_freedom % 2 != 0:
+        raise ValueError(
+            f"degrees_of_freedom must be positive and even, got {degrees_of_freedom!r}"
+        )
+    if not 0.0 < confidence < 1.0:
+        raise ValueError(f"confidence must lie in (0, 1), got {confidence!r}")
+
+    terms = degrees_of_freedom // 2
+
+    def cdf(x: float) -> float:
+        half = x / 2.0
+        total = 0.0
+        term = 1.0
+        for j in range(terms):
+            if j > 0:
+                term *= half / j
+            total += term
+        return 1.0 - math.exp(-half) * total
+
+    def quantile(probability: float) -> float:
+        low, high = 0.0, 2.0
+        while cdf(high) < probability:
+            high *= 2.0
+        for _ in range(200):
+            mid = 0.5 * (low + high)
+            if cdf(mid) < probability:
+                low = mid
+            else:
+                high = mid
+        return 0.5 * (low + high)
+
+    tail = (1.0 - confidence) / 2.0
+    return quantile(tail), quantile(1.0 - tail)
 
 
 @dataclass(frozen=True)

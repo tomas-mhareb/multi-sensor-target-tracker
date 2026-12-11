@@ -29,8 +29,28 @@ import numpy as np
 
 from mstt.io.measurement_jsonl import FALSE_ALARM_TARGET_ID, read_measurements_jsonl
 from mstt.io.track_jsonl import TrackEstimate, read_tracks_jsonl
-from mstt.tracking.kalman import NIS_DOF_POSITION, chi_squared_two_dof_interval
+from mstt.tracking.kalman import (
+    NEES_DOF,
+    NIS_DOF_POSITION,
+    chi_squared_interval,
+    chi_squared_two_dof_interval,
+    normalized_estimation_error_squared,
+)
 from mstt.tracking.radar_model import convert_radar_measurement
+
+NORMAL_95 = 1.959963984540054
+"""z for a two-sided 95% interval under the central limit theorem."""
+
+MIN_SAMPLES_FOR_NORMAL_APPROXIMATION = 30
+"""Below this, the interval on a mean is not trustworthy and the check refuses to run.
+
+Reporting an interval computed from an approximation that does not hold would be worse
+than reporting nothing: it would look like a measurement.
+"""
+
+PHASE_ALL = "all"
+PHASE_STRAIGHT = "straight"
+PHASE_MANOEUVRING = "manoeuvring"
 
 TIME_DECIMALS = 6
 """Decimals used to join a track estimate to a truth row.
@@ -246,6 +266,165 @@ def consistency_metrics(
 
 
 @dataclass(frozen=True)
+class EstimationConsistency:
+    """How honest the filter's covariance is about its own *estimate* (NEES).
+
+    The companion to :class:`ConsistencyMetrics`, and not a duplicate of it. NIS asks
+    whether each one-step prediction was as wrong as the filter expected, in
+    measurement space. NEES asks whether the estimate itself is as wrong as P claims,
+    in state space. **A filter can pass the first and fail the second**, and at V0.4 it
+    does: through a turn, NIS reads 2.09 against an expected 2.0 while NEES reads 9.19
+    against an expected 4.0. The innovations are honest; the estimate is not.
+
+    NEES needs ground truth and so cannot run on real sensor data, which is why
+    SYS-006 is written around NIS. In simulation the truth is available, so there is no
+    reason not to check it -- and SYS-006 alone would have let this pass unnoticed.
+    """
+
+    phase: str
+    """``all``, ``straight``, or ``manoeuvring``."""
+    samples: int
+    degrees_of_freedom: int
+    mean_nees: float
+    expected_mean_nees: float
+    mean_nees_standard_error: float
+    mean_nees_deviation_se: float
+    interval_on_the_mean: tuple[float, float]
+    """Two-sided 95% interval the *time-averaged* NEES should fall in.
+
+    ``k +/- z * sqrt(2k/n)``, the central-limit interval on the mean of n chi-squared
+    samples, each with variance ``2k``. The exact interval would be that of
+    ``chi2(n*k)/n``, but evaluating its CDF directly overflows a double once ``n*k``
+    reaches a few hundred -- the series term peaks near ``e^(n*k/2)``. At the sample
+    counts here the normal approximation is accurate to well under the width of the
+    interval, and it is honest about being an approximation; a closed form computed in
+    log space would be more code for no difference in the conclusion.
+    """
+    fraction_inside_per_sample_interval: float
+    """Fraction of individual samples inside the per-sample chi-squared interval.
+
+    Reported as context, not as the criterion. It is a weak test: a distribution
+    shifted well off its expectation can still place most of its mass inside a wide
+    interval, which is exactly what a mean NEES of 1.87 against 4.0 does.
+    """
+    per_sample_interval: tuple[float, float]
+    confidence: float
+
+    @property
+    def is_consistent(self) -> bool:
+        """True when the time-averaged NEES falls inside its 95% interval."""
+        lower, upper = self.interval_on_the_mean
+        return lower <= self.mean_nees <= upper
+
+    @property
+    def verdict(self) -> str:
+        if self.is_consistent:
+            return "consistent"
+        return "overconfident" if self.mean_nees > self.expected_mean_nees else "underconfident"
+
+
+def estimation_consistency(
+    estimates: Sequence[TrackEstimate],
+    truth: dict[tuple[int, float], np.ndarray],
+    assignment: dict[int, int],
+    since_s: float = 0.0,
+    phase: str = PHASE_ALL,
+    manoeuvre_intervals: Sequence[tuple[float, float]] = (),
+    confidence: float = 0.95,
+) -> EstimationConsistency:
+    """NEES statistics over the update estimates, optionally restricted to one phase.
+
+    Args:
+        estimates: The tracker's output.
+        truth: Ground truth, from :func:`load_truth`.
+        assignment: Track-to-target mapping, from :func:`assign_tracks_to_targets`.
+        since_s: Samples before this time are excluded, as for :func:`error_metrics`.
+        phase: ``all``, ``straight``, or ``manoeuvring``. The split is what makes the
+            V0.4 finding visible: averaged over a run that is mostly straight, a
+            serious inconsistency during the turns is diluted into something that
+            looks tolerable.
+        manoeuvre_intervals: ``(start_s, end_s)`` pairs, half-open, from the run
+            summary. Required for anything but ``all``.
+
+    Raises:
+        ValueError: On an unknown phase, a phase other than ``all`` with no intervals,
+            or too few samples for the interval on the mean to mean anything.
+    """
+    if phase not in (PHASE_ALL, PHASE_STRAIGHT, PHASE_MANOEUVRING):
+        raise ValueError(f"unknown phase {phase!r}")
+    if phase != PHASE_ALL and not manoeuvre_intervals:
+        raise ValueError(f"phase {phase!r} requires manoeuvre_intervals")
+
+    def in_a_manoeuvre(t_s: float) -> bool:
+        return any(start <= t_s < end for start, end in manoeuvre_intervals)
+
+    samples = []
+    for estimate in estimates:
+        if not estimate.is_update or estimate.t_s < since_s:
+            continue
+        if phase == PHASE_STRAIGHT and in_a_manoeuvre(estimate.t_s):
+            continue
+        if phase == PHASE_MANOEUVRING and not in_a_manoeuvre(estimate.t_s):
+            continue
+
+        key = (assignment[estimate.track_id], round(estimate.t_s, TIME_DECIMALS))
+        if key not in truth:
+            raise ValueError(
+                f"no truth row for target {key[0]} at t = {key[1]}; "
+                "truth.csv and tracks.jsonl are not from the same run"
+            )
+        samples.append(
+            normalized_estimation_error_squared(estimate.state - truth[key], estimate.covariance)
+        )
+
+    count = len(samples)
+    if count < MIN_SAMPLES_FOR_NORMAL_APPROXIMATION:
+        raise ValueError(
+            f"phase {phase!r} has only {count} sample(s); at least "
+            f"{MIN_SAMPLES_FOR_NORMAL_APPROXIMATION} are needed for the interval on "
+            f"the mean to be meaningful"
+        )
+
+    mean_nees = float(np.mean(samples))
+    standard_error = math.sqrt(2.0 * NEES_DOF / count)
+    half_width = NORMAL_95 * standard_error
+    lower, upper = chi_squared_interval(NEES_DOF, confidence)
+
+    return EstimationConsistency(
+        phase=phase,
+        samples=count,
+        degrees_of_freedom=NEES_DOF,
+        mean_nees=mean_nees,
+        expected_mean_nees=float(NEES_DOF),
+        mean_nees_standard_error=standard_error,
+        mean_nees_deviation_se=(mean_nees - NEES_DOF) / standard_error,
+        interval_on_the_mean=(NEES_DOF - half_width, NEES_DOF + half_width),
+        fraction_inside_per_sample_interval=float(
+            np.mean([lower <= value <= upper for value in samples])
+        ),
+        per_sample_interval=(lower, upper),
+        confidence=confidence,
+    )
+
+
+def read_manoeuvre_intervals(run_dir: Path | str) -> tuple[tuple[float, float], ...]:
+    """Read ``(start_s, end_s)`` pairs from a run's summary, across all targets.
+
+    Returns an empty tuple for a run with no manoeuvres, which is every scenario
+    before V0.4 and is why the field is optional.
+    """
+    summary_path = Path(run_dir) / "run_summary.json"
+    if not summary_path.is_file():
+        return ()
+    summary = json.loads(summary_path.read_text())
+    return tuple(
+        (float(segment["start_s"]), float(segment["end_s"]))
+        for segments in summary.get("manoeuvre_intervals", {}).values()
+        for segment in segments
+    )
+
+
+@dataclass(frozen=True)
 class MeasurementBaseline:
     """Accuracy of the raw converted measurements, with no filtering at all.
 
@@ -321,6 +500,9 @@ class RunMetrics:
     whole_run: ErrorMetrics
     steady_state: ErrorMetrics
     consistency: ConsistencyMetrics
+    estimation: tuple[EstimationConsistency, ...]
+    """NEES by phase: ``all`` always, plus ``straight`` and ``manoeuvring`` when the
+    run contains a manoeuvre."""
     baseline: MeasurementBaseline
     improvement_factor: float
     """Baseline position RMSE divided by the filter's steady-state position RMSE.
@@ -333,6 +515,9 @@ class RunMetrics:
     def as_dict(self) -> dict:
         data = asdict(self)
         data["consistency"]["meets_sys_006"] = self.consistency.meets_sys_006
+        for recorded, computed in zip(data["estimation"], self.estimation, strict=True):
+            recorded["is_consistent"] = computed.is_consistent
+            recorded["verdict"] = computed.verdict
         return data
 
 
@@ -354,6 +539,20 @@ def evaluate_run(
     steady_state = error_metrics(estimates, truth, assignment, since_s=settling_s)
     baseline = measurement_baseline(run_dir)
 
+    intervals = read_manoeuvre_intervals(run_dir)
+    phases = [PHASE_ALL] + ([PHASE_STRAIGHT, PHASE_MANOEUVRING] if intervals else [])
+    estimation = tuple(
+        estimation_consistency(
+            estimates,
+            truth,
+            assignment,
+            since_s=settling_s,
+            phase=phase,
+            manoeuvre_intervals=intervals,
+        )
+        for phase in phases
+    )
+
     return RunMetrics(
         scenario_name=scenario_name or run_dir.name,
         track_count=len(set(assignment)),
@@ -363,6 +562,7 @@ def evaluate_run(
         whole_run=error_metrics(estimates, truth, assignment),
         steady_state=steady_state,
         consistency=consistency_metrics(estimates),
+        estimation=estimation,
         baseline=baseline,
         improvement_factor=baseline.position_rmse_m / steady_state.position_rmse_m,
     )

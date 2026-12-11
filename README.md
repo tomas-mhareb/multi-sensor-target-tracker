@@ -9,8 +9,9 @@ software-in-the-loop environments are actually built — the software under test
 program, the simulation environment is separate infrastructure. See
 [ADR-006](docs/design-decisions.md).
 
-> **Status: V0.3.** The simulator, radar model, and a linear Kalman filter work end to
-> end. Data association, multi-target tracking, the camera, and sensor fusion are not
+> **Status: V0.4.** The simulator, radar model, and a linear Kalman filter work end to
+> end, and the filter is now tuned and scored against a manoeuvring target. Data
+> association, multi-target tracking, the camera, and sensor fusion are not
 > implemented. Every performance figure below was measured; nothing is projected.
 
 ## Scope
@@ -32,27 +33,51 @@ scenario YAML  →  simulator (Python)  →  measurements.jsonl  →  tracker (C
 | Radar model: range/bearing noise, detection probability, false alarms | 0.2 | Working |
 | Linear Kalman filter with converted radar measurements | 0.3 | Working |
 | Position/velocity RMSE and NIS consistency scoring | 0.3 | Working |
+| Coordinated-turn manoeuvres, scheduled per target | 0.4 | Working |
+| NEES estimation-consistency scoring, split by flight phase | 0.4 | Working |
 | Data association and gating | 0.5 | Not started |
 | Multi-target tracking and track management | 0.6 | Not started |
 | Bearing-only camera, EKF, sensor fusion | 0.9 | Not started |
 
 ## Measured results
 
-Scenario `G_single_clean`: one constant-velocity target, one 10 Hz radar at 447 m with
-2 m range noise and 1° bearing noise, no clutter, 570 detections over 60 s. Measured on
-DEV-1; full detail and method in [`docs/test-results.md`](docs/test-results.md).
+Two scenarios, identical but for the manoeuvre: one 10 Hz radar, 2 m range noise, 1°
+bearing noise, no clutter, 570 detections over 60 s, `q = 0.5 m²/s³`. `H_manoeuvring`
+adds two opposing 90° turns at 10 °/s. Measured on DEV-1; full detail and method in
+[`docs/test-results.md`](docs/test-results.md).
 
-| | |
-|---|---|
-| Unfiltered measurement position RMSE | 6.90 m |
-| Filter position RMSE (after 5 s settling) | **1.81 m** |
-| Filter velocity RMSE (after 5 s settling) | **0.67 m/s** |
-| Improvement over a single measurement | **3.82×** |
-| NIS mean (expected 2.0) | 1.87, −1.53 s.e. |
-| NIS inside the 95% interval (SYS-006 needs ≥ 90%) | **94.55%** |
+| | `G_single_clean` | `H_manoeuvring` |
+|---|---|---|
+| Unfiltered measurement position RMSE | 6.90 m | 5.49 m |
+| Filter position RMSE (after 5 s settling) | **1.81 m** | **2.14 m** |
+| Filter velocity RMSE (after 5 s settling) | **0.67 m/s** | **1.71 m/s** |
+| Improvement over a single measurement | 3.82× | 2.56× |
+| NIS mean (expected 2.0) | 1.87 (−1.53 s.e.) | **2.00 (+0.03 s.e.)** |
+| NIS inside the 95% interval (SYS-006 needs ≥ 90%) | 94.55% | 94.90% |
+
+The improvement factors are **not comparable between the two** — H's target flies
+closer to the radar, so its raw measurements are intrinsically better.
 
 The Python reference filter and the C++ engine agree, over the same 570 measurements,
 to within half the resolution `tracks.jsonl` is written at — that is, exactly.
+
+### The V0.4 finding: SYS-006 passes and the covariance is still wrong
+
+NIS checks whether each one-step prediction was as wrong as the filter expected. NEES
+checks whether the **estimate** is as wrong as the covariance claims. On
+`H_manoeuvring`, split by flight phase:
+
+| Phase | NIS (expected 2.0) | NEES (expected 4.0) |
+|---|---|---|
+| Straight, 42 s | 1.88 | 3.09 (−6.0 s.e.) underconfident |
+| **Turning, 18 s** | **2.09 — passes** | **9.19 (+24.1 s.e.) overconfident by 2.3×** |
+
+No single process noise fixes it: the straight legs reach NEES = 4 at `q = 0.280` and
+the turns at `q = 1.170`, a factor of **4.18** apart. That is a measured demonstration
+that a single-model constant-velocity filter cannot be consistent on a target that
+both cruises and manoeuvres — the evidence for an interacting-multiple-model filter,
+recorded as a measurement rather than an opinion. SYS-014 is open and failing;
+see [ADR-014](docs/design-decisions.md).
 
 ## Quick start
 
@@ -96,7 +121,7 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 
 | Path | Contents |
 |---|---|
-| `config/scenarios/` | Scenario definitions. `G_single_clean` is the V0.3 evaluation scenario |
+| `config/scenarios/` | Scenario definitions. `G_single_clean` is the V0.3 evaluation scenario, `H_manoeuvring` the V0.4 tuning scenario |
 | `python/mstt/sim/` | World, targets, motion, scenario loading |
 | `python/mstt/sensors/` | Radar model and coordinate geometry |
 | `python/mstt/tracking/` | **Reference** Kalman filter — test equipment, not product ([ADR-009](docs/design-decisions.md)) |
@@ -112,12 +137,14 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 |---|---|
 | [`docs/conventions.md`](docs/conventions.md) | **Normative.** Frames, units, angles, time, identifiers, file schemas. If code and this document disagree, the code is wrong |
 | [`docs/requirements.md`](docs/requirements.md) | Numbered requirements with verification methods and a traceability matrix |
-| [`docs/design-decisions.md`](docs/design-decisions.md) | Twelve ADRs: the options considered, the choice, and the reasoning |
+| [`docs/design-decisions.md`](docs/design-decisions.md) | Fourteen ADRs: the options considered, the choice, and the reasoning |
 | [`docs/test-results.md`](docs/test-results.md) | Measured results only. An unmeasured value appears as a `Target` in the requirements, never as a result here |
+| [`docs/v0.3-build-report.md`](docs/v0.3-build-report.md) | How the Kalman filter was built, step by step, with the commit guide |
+| [`docs/v0.4-build-report.md`](docs/v0.4-build-report.md) | How the manoeuvring target and the tuning study were built, step by step |
 
 ## Testing
 
-321 tests: 235 Python, 86 C++, all run in CI on Ubuntu for every push and pull request.
+400 tests: 314 Python, 86 C++, all run in CI on Ubuntu for every push and pull request.
 
 The cross-language contract is verified in both directions ([ADR-008](docs/design-decisions.md)):
 committed golden vectors pin the Python reference, and the C++ engine is asserted

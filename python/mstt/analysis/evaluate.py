@@ -8,6 +8,13 @@ beside them, so every figure quoted in docs/test-results.md has a file it came f
 Exits non-zero when SYS-006 fails. A metrics script that always succeeds is a report
 generator, not a check, and a filter whose uncertainties are dishonest is a defect
 even when its RMSE looks acceptable.
+
+SYS-014 (estimation consistency, NEES) is reported but does **not** fail the run by
+default, because at V0.4 it is a known-open requirement: a single-model filter cannot
+meet it on a manoeuvring target, and the measurement proving that is the V0.4 result.
+A check that fails on every run is a check that gets ignored, which is worse than one
+that is tracked. ``--require-sys-014`` enforces it, and becomes the default once a
+filter exists that can pass -- the interacting-multiple-model work of a later version.
 """
 
 from __future__ import annotations
@@ -53,7 +60,20 @@ def format_report(metrics: RunMetrics) -> str:
         f"[{metrics.consistency.interval[0]:.4f}, {metrics.consistency.interval[1]:.4f}]",
         f"  SYS-006       : {'PASS' if metrics.consistency.meets_sys_006 else 'FAIL'} "
         "(threshold 90% inside)",
+        "",
+        "estimation consistency (SYS-014) — needs truth, so simulation only",
     ]
+
+    for estimation in metrics.estimation:
+        lower, upper = estimation.interval_on_the_mean
+        lines.append(
+            f"  {estimation.phase:<12}: mean NEES {estimation.mean_nees:.4f} "
+            f"(expected {estimation.expected_mean_nees:.1f}, "
+            f"{estimation.mean_nees_deviation_se:+.2f} s.e.) "
+            f"[{lower:.3f}, {upper:.3f}]  {estimation.verdict.upper()} "
+            f"({estimation.samples} samples)"
+        )
+
     return "\n".join(lines)
 
 
@@ -72,6 +92,14 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Where to write metrics.json (default: inside the run directory).",
     )
+    parser.add_argument(
+        "--require-sys-014",
+        action="store_true",
+        help=(
+            "Also exit non-zero when the estimation-consistency check (NEES) fails. "
+            "Off by default: SYS-014 is a known-open requirement at V0.4."
+        ),
+    )
     args = parser.parse_args(argv)
 
     metrics = evaluate_run(args.run, settling_s=args.settling_s)
@@ -81,7 +109,16 @@ def main(argv: list[str] | None = None) -> int:
     print(format_report(metrics))
     print(f"\nwritten         : {out_path}")
 
-    return 0 if metrics.consistency.meets_sys_006 else 1
+    failures = []
+    if not metrics.consistency.meets_sys_006:
+        failures.append("SYS-006")
+    if args.require_sys_014 and not all(e.is_consistent for e in metrics.estimation):
+        failures.append("SYS-014")
+
+    if failures:
+        print(f"\nFAILED: {', '.join(failures)}")
+        return 1
+    return 0
 
 
 if __name__ == "__main__":

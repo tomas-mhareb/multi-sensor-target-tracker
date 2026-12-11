@@ -434,3 +434,129 @@ cheapest way to produce confident nonsense in the whole system.
 **Consequence.** `mstt::io` is the only module that knows the input is JSON.
 `test_measurement_io.cpp` asserts the value order survives a round trip, and the
 tracker rejects a swapped pair outright.
+
+---
+
+## ADR-013 — The coordinated-turn model lives in the simulator, not in the filter
+
+**Status:** Accepted · V0.4
+
+**Context.** V0.3 could not tune the process noise intensity `q`, because scenario G's
+target flies an exactly constant-velocity path: with no unmodelled acceleration there
+is no model error for `Q` to represent, `Q` contributes 0.004% of the innovation
+covariance, and the NIS statistic is blind to `q`. V0.4 introduces a manoeuvring
+target to supply the missing model error.
+
+**Options.**
+
+| Option | Assessment |
+|---|---|
+| Coordinated turn — constant turn rate, speed preserved | **Accepted** |
+| Piecewise-constant acceleration segments | Rejected — the target would speed up and slow down, so the manoeuvre's magnitude would be confounded with a speed change, and it is not what a turning aircraft does |
+| Waypoint following with a guidance loop | Rejected — realistic, and introduces a control law to debug and tune. The trajectory would no longer have a closed form, so truth would be a discretization rather than an exact solution, which costs SYS-003 its exactness argument |
+
+**Decision.** A coordinated turn, scheduled per target over half-open time intervals.
+The transition matrix is the exact solution of the model over the step, so truth
+follows the arc rather than the chord and subdividing the timestep changes nothing.
+
+**The filter does not get this model.** It continues to assume constant velocity while
+the simulated target turns. That asymmetry is the entire purpose of V0.4: the question
+is how a constant-velocity filter copes with model error it was never told about, and
+giving the filter the simulator's model would answer a different and much easier
+question.
+
+**Reasoning.** A coordinated turn rotates the velocity vector at a constant rate
+without changing its magnitude, so the manoeuvre is a pure lateral acceleration of
+`v·ω` — one number, stated in the scenario, directly comparable to the acceleration
+`q` is supposed to represent. It is also the canonical manoeuvre model in the tracking
+literature and the model an interacting-multiple-model filter would carry, so nothing
+here is thrown away if that is built later.
+
+**Consequence.** The formula is written through `sinc` rather than as
+`sin(a)/ω` and `(1 − cos a)/ω` directly. Evaluated naively the first divides by zero at
+`ω = 0` and the second cancels away every significant digit for small `a`. Using
+`sin(a)/ω = Δt·sinc(a/π)` and `(1 − cos a)/ω = Δt·(a/2)·sinc(a/2π)²` is exact at
+`ω = 0` and well conditioned near it, with no branch — a tolerance branch would make
+the model discontinuous at whatever the tolerance happened to be, visible as a step in
+the trajectory.
+
+---
+
+## ADR-014 — Keep q = 0.5 m²/s³, and record that no single value is consistent
+
+**Status:** Accepted · V0.4
+
+**Context.** V0.3 set `q = 0.5 m²/s³` on physical grounds — roughly 0.7 m/s² of
+one-sigma unmodelled acceleration — and recorded that the choice could not be
+validated, because scenario G contains no manoeuvre. Scenario H supplies one: two
+opposing 90° turns at 10 °/s, a sustained lateral acceleration of 1.56 m/s².
+
+**What was measured.** Every figure below is from `docs/test-results.md`, V0.4.
+
+With a manoeuvre present, NIS finally has leverage. On scenario G, sweeping `q` over
+500× moved the mean NIS from 1.90 to 1.83. On scenario H the same statistic runs from
+2.52 at `q = 0.1` (+6.2 standard errors, overconfident) through 2.00 at `q = 0.5`
+(+0.03 s.e.) to 1.78 at `q = 20` (−2.6 s.e.).
+
+**NIS selects `q ≈ 0.51`.** The prediction made before measuring — `q ≈ σ_a² = 2.44`
+from the peak lateral acceleration — was wrong by a factor of five. The mean-square
+acceleration over the run, `σ_a²` × the 30% duty cycle of the turns, gives 0.73, which
+is within 1.4× of the measured value. **The white-noise-acceleration intensity should
+be matched to the mean-square acceleration over a run, not to the peak.**
+
+**Decision.** `q = 0.5 m²/s³` is retained unchanged.
+
+**Reasoning.** Position RMSE on H is minimised near `q = 2.4` (1.852 m against 2.142 m
+at `q = 0.5`), so there appears to be a trade. There is not. Cross-checking both
+candidates on both scenarios settles it:
+
+| q | G position RMSE | H position RMSE | G NIS dev | H NIS dev |
+|---|---|---|---|---|
+| **0.5** | **1.807 m** | 2.142 m | −1.53 s.e. | **+0.03 s.e.** |
+| 2.4 | 2.168 m | **1.852 m** | −1.83 s.e. | −1.58 s.e. |
+
+`q = 2.4` buys 0.29 m on H and gives back 0.36 m on G, while being less consistent on
+both. It is worse on average and less honest. There is no trade to make.
+
+The deeper reason to prefer NIS over RMSE for this choice: **NIS can be computed on
+real sensor data and RMSE cannot.** Tuning by RMSE means tuning against something the
+system will never have in the field, and a tuning procedure that cannot be repeated on
+real data is not a procedure.
+
+**The part that matters more than the value.** A second statistic, NEES, was added at
+V0.4 and tells a different story. NEES compares the estimation error against the
+reported covariance; NIS compares the innovation against its predicted size. On
+scenario H, split by flight phase:
+
+| Phase | NIS | NEES (expected 4.0) | Verdict |
+|---|---|---|---|
+| Straight, 42 s | 1.88 | 3.09 (−6.0 s.e.) | underconfident |
+| Turning, 18 s | 2.09 | 9.19 (+24.1 s.e.) | **overconfident by 2.3×** |
+
+**SYS-006 passes in both phases while the covariance is wrong by a factor of 2.3
+during the turns.** NIS is necessary and not sufficient: a filter that lags a
+manoeuvring target keeps producing innovations consistent with `S` while its estimate
+sits well away from the truth.
+
+And no single `q` fixes it. Bisecting for the value that makes each phase's NEES equal
+4:
+
+| Phase | q for NEES = 4 |
+|---|---|
+| Straight | **0.280 m²/s³** |
+| Turning | **1.170 m²/s³** |
+
+A **factor of 4.18 apart**. At the straight-optimal value the turns are 4.3× too
+confident (NEES 17.3); at the turn-optimal value the straight legs are 1.6× too
+uncertain (NEES 2.50). This is not a tuning failure — it is a measured demonstration
+that a single-model constant-velocity filter cannot be consistent on a target that
+both cruises and manoeuvres.
+
+**Consequence.** `q` stays at 0.5, chosen by the only criterion that works without
+ground truth, and SYS-014 is opened as a requirement the current filter does not meet,
+with the 4.18× ratio recorded as the reason. The remedy is a manoeuvre-adaptive filter
+— an interacting-multiple-model bank running a constant-velocity and a
+coordinated-turn model together — which is deferred rather than built, because the
+case for it is now a measurement rather than an opinion and can be revisited with
+evidence. The coordinated-turn model it would need already exists in
+`mstt.sim.motion`.

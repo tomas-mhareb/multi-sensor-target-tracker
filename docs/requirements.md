@@ -44,6 +44,7 @@ considered satisfied, regardless of whether the code appears to work.
 |---|---|---|---|---|
 | **SYS-001** | The system shall define simulation scenarios via an external configuration file specifying targets, sensors, duration, and timestep. | Test | 0.1 | Met |
 | **SYS-002** | The simulator shall generate ground-truth trajectories for at least 10 simultaneous targets. | Test | 0.1 | Met |
+| **SYS-013** | The simulator shall generate manoeuvring target trajectories with a configurable, scheduled turn rate. | Test | 0.4 | Met |
 | **SYS-003** | The simulator shall produce bit-identical output for a given configuration and random seed, on a given platform. | Test | 0.1 | Met |
 | **SYS-004** | The radar model shall generate range and bearing measurements with configurable Gaussian noise, detection probability, and false-alarm rate. | Test | 0.2 | Met |
 | **SYS-005** | The tracker shall estimate target position and velocity together with an associated covariance matrix. | Test | 0.3 | Met |
@@ -52,23 +53,43 @@ considered satisfied, regardless of whether the code appears to work.
 | **SYS-011** | The system shall fuse measurements from at least two sensor types having different measurement models into a common track state. | Test | 0.9 | Open |
 | **SYS-012** | The system shall report position RMSE, velocity RMSE, track continuity, and false-track count for each scenario run. | Test | 0.8 | Open |
 
-### Note on SYS-006 and the limits of the V0.3 verification
+### Note on SYS-006 and SYS-014
 
-SYS-006 is met on `G_single_clean`, and the measurement is real. It is weaker evidence
-than it looks, and the weakness is recorded here rather than left to be discovered.
+**SYS-006 is necessary and not sufficient, and V0.4 measured by how much.**
 
-That scenario's target flies an exactly constant-velocity path, so there is no
-unmodelled acceleration for `Q` to account for. `Q`'s contribution to the innovation
-covariance is measured at **0.004% of the measurement covariance** at the chosen
-intensity, which means the NIS statistic is dominated by `R` and is very nearly blind
-to `q`. Varying `q` over a factor of 500 moves the mean NIS from 1.90 to 1.83 while
-position RMSE changes by a factor of two. SYS-006 therefore confirms that `R` and the
-measurement model are right; it does not confirm that `q` is.
+SYS-006 checks the *innovation*: was each one-step prediction as wrong as the filter
+expected, in measurement space? SYS-014 checks the *estimate*: is the state as wrong as
+`P` claims, in state space? A filter that lags a manoeuvring target keeps producing
+innovations consistent with `S` while sitting well away from the truth, and only the
+second check sees it. On `H_manoeuvring`, during the turns:
 
-Tuning `q` requires a manoeuvring target, which arrives with V0.4. Until then `q` is
-set from a physical statement about the targets the system is meant to track, and the
-cost of that choice on a non-manoeuvring scenario is measured and recorded rather than
-tuned away. See [`test-results.md`](test-results.md).
+| Statistic | Expected | Measured | Verdict |
+|---|---|---|---|
+| NIS | 2.0 | 2.09 (+0.6 s.e.) | consistent — SYS-006 **passes** |
+| NEES | 4.0 | 9.19 (+24.1 s.e.) | **overconfident by 2.3×** |
+
+SYS-014 is therefore `Open`, and will stay open while the filter carries a single
+motion model. No value of `q` satisfies it: the straight legs reach NEES = 4 at
+`q = 0.280 m²/s³` and the turns at `q = 1.170`, a factor of **4.18** apart. That is a
+measured property of a constant-velocity filter on a manoeuvring target, not a tuning
+error, and it is the evidence for a manoeuvre-adaptive filter when one is justified.
+See ADR-014.
+
+SYS-014 needs ground truth, so unlike SYS-006 it can only ever be verified in
+simulation. That is why SYS-006 is written around NIS and why both exist.
+
+### Note on tuning the process noise
+
+V0.3 could not validate `q = 0.5 m²/s³`, because `G_single_clean`'s target flies an
+exactly constant-velocity path: with no unmodelled acceleration there is nothing for
+`Q` to represent, its contribution to the innovation covariance is **0.004% of the
+measurement covariance**, and NIS is nearly blind to `q`. Varying `q` over a factor of
+500 moved the mean NIS from 1.90 to 1.83 while position RMSE changed by a factor of
+two.
+
+`H_manoeuvring` supplies the missing model error, and NIS then has leverage: the same
+statistic runs from 2.52 to 1.78 across the sweep and selects `q ≈ 0.51`. The V0.3
+value is confirmed unchanged. See ADR-014 and [`test-results.md`](test-results.md).
 
 ### Note on SYS-003
 
@@ -92,6 +113,7 @@ reported as a result.
 | ID | Requirement | Verify | Version | Status |
 |---|---|---|---|---|
 | **SYS-006** | The tracker's filter shall pass a normalized innovation squared (NIS) consistency check, with at least 90% of samples falling inside the 95% chi-squared confidence bound. | Analysis | 0.3 | Met |
+| **SYS-014** | The tracker's estimation error shall be consistent with its reported covariance: the time-averaged normalized estimation error squared (NEES) shall fall inside the 95% interval about the state dimension, in every flight phase separately. | Analysis | 0.4 | **Open** |
 | **SYS-007** | The tracker shall complete one update cycle for 10 simultaneous targets within 10 ms on the reference platform. | Test | 0.5 | **Target** |
 | **SYS-010** | The build pipeline shall compile the project and execute all unit tests on Ubuntu for every push and pull request. | Demonstration | 0.1 | Met |
 
@@ -120,3 +142,5 @@ empty cells are honest indications of unverified requirements, not oversights to
 | SYS-010 | `.github/workflows/ci.yml` | Pass — [run 34915031256](https://github.com/tomas-mhareb/multi-sensor-target-tracker/actions/runs/34915031256) |
 | SYS-011 | — | — |
 | SYS-012 | — | — |
+| SYS-013 | `test_manoeuvre.py` (33 tests)<br>`test_scenario.py` manoeuvre schema and scenario H (18 tests) | Pass |
+| SYS-014 | `test_metrics.py` estimation consistency (14 tests)<br>`test_kalman.py` NEES and chi-squared intervals (13 tests)<br>`mstt.analysis.evaluate --require-sys-014` | **Fail** — measured and recorded; see [`test-results.md`](test-results.md) |

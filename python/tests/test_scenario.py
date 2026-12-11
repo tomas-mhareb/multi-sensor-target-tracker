@@ -3,6 +3,7 @@
 Verifies SYS-001 (scenarios defined by external configuration).
 """
 
+import math
 from pathlib import Path
 
 import pytest
@@ -244,3 +245,223 @@ def test_scenario_b_target_never_passes_over_the_radar():
     )
 
     assert closest > 100.0, f"target approaches within {closest:.1f} m of the radar"
+
+
+# --------------------------------------------------- manoeuvre schema (V0.4)
+
+
+def minimal_scenario(**overrides):
+    """A one-target scenario with no sensors, so a seed is not required."""
+    scenario = {
+        "name": "T",
+        "simulation": {"duration_s": 60.0, "timestep_s": 0.1},
+        "targets": [{"id": 1, "position_m": [0.0, 0.0], "velocity_mps": [10.0, 0.0]}],
+    }
+    scenario.update(overrides)
+    return scenario
+
+
+def with_manoeuvres(manoeuvres):
+    scenario = minimal_scenario()
+    scenario["targets"][0]["manoeuvres"] = manoeuvres
+    return scenario
+
+
+def test_a_target_without_manoeuvres_has_no_schedule():
+    """V0.4 is additive: a scenario written before it parses exactly as it did."""
+    scenario = Scenario.from_mapping(minimal_scenario())
+
+    assert scenario.manoeuvres == ()
+    assert not scenario.build_world().has_manoeuvres
+
+
+def test_manoeuvres_are_parsed_and_paired_with_their_target():
+    scenario = Scenario.from_mapping(
+        with_manoeuvres([{"start_s": 15.0, "end_s": 24.0, "turn_rate_degps": -10.0}])
+    )
+
+    assert len(scenario.manoeuvres) == 1
+    target_id, plan = scenario.manoeuvres[0]
+    assert target_id == 1
+    assert len(plan.segments) == 1
+    assert plan.segments[0].start_s == 15.0
+    assert plan.segments[0].end_s == 24.0
+
+
+def test_turn_rates_are_authored_in_degrees_and_stored_in_radians():
+    """docs/conventions.md section 3: degrees in files a human writes, radians
+    internally. A turn rate is where that rule earns its keep -- nobody has an
+    intuition for 0.17 rad/s, and everybody has one for 10 deg/s.
+    """
+    scenario = Scenario.from_mapping(
+        with_manoeuvres([{"start_s": 1.0, "end_s": 2.0, "turn_rate_degps": 90.0}])
+    )
+
+    _, plan = scenario.manoeuvres[0]
+    assert plan.segments[0].turn_rate_radps == pytest.approx(math.pi / 2.0)
+
+
+def test_an_empty_manoeuvre_list_is_not_recorded_as_a_schedule():
+    """`manoeuvres: []` must be indistinguishable from omitting the key, so the same
+    trajectory comes out either way (SYS-003)."""
+    scenario = Scenario.from_mapping(with_manoeuvres([]))
+
+    assert scenario.manoeuvres == ()
+
+
+def test_an_unknown_key_inside_a_manoeuvre_is_rejected():
+    """The same strictness as everywhere else. `turn_rate_dps` would otherwise be
+    ignored and the required key reported missing a line later, or worse, defaulted.
+    """
+    with pytest.raises(ScenarioError, match="manoeuvres\\[0\\]"):
+        Scenario.from_mapping(
+            with_manoeuvres(
+                [{"start_s": 1.0, "end_s": 2.0, "turn_rate_degps": 10.0, "radius_m": 50.0}]
+            )
+        )
+
+
+@pytest.mark.parametrize("missing", ["start_s", "end_s", "turn_rate_degps"])
+def test_a_manoeuvre_missing_a_required_key_is_rejected(missing):
+    entry = {"start_s": 1.0, "end_s": 2.0, "turn_rate_degps": 10.0}
+    del entry[missing]
+
+    with pytest.raises(ScenarioError, match=missing):
+        Scenario.from_mapping(with_manoeuvres([entry]))
+
+
+def test_a_manoeuvre_that_is_not_a_list_is_rejected():
+    with pytest.raises(ScenarioError, match="must be a list"):
+        Scenario.from_mapping(
+            with_manoeuvres({"start_s": 1.0, "end_s": 2.0, "turn_rate_degps": 10.0})
+        )
+
+
+def test_a_backwards_manoeuvre_interval_is_reported_as_a_scenario_error():
+    """ManoeuvreError is translated to ScenarioError at the boundary, so the CLI
+    reports a configuration problem rather than an unhandled traceback."""
+    with pytest.raises(ScenarioError, match="end_s > start_s"):
+        Scenario.from_mapping(
+            with_manoeuvres([{"start_s": 20.0, "end_s": 10.0, "turn_rate_degps": 10.0}])
+        )
+
+
+def test_overlapping_manoeuvres_are_reported_as_a_scenario_error():
+    with pytest.raises(ScenarioError, match="overlap"):
+        Scenario.from_mapping(
+            with_manoeuvres(
+                [
+                    {"start_s": 10.0, "end_s": 25.0, "turn_rate_degps": 10.0},
+                    {"start_s": 20.0, "end_s": 30.0, "turn_rate_degps": -10.0},
+                ]
+            )
+        )
+
+
+def test_build_world_carries_the_schedule_through():
+    scenario = Scenario.from_mapping(
+        with_manoeuvres([{"start_s": 10.0, "end_s": 19.0, "turn_rate_degps": 10.0}])
+    )
+
+    world = scenario.build_world()
+
+    assert world.has_manoeuvres
+    assert world.manoeuvres[1].turn_rate_at(15.0) == pytest.approx(math.radians(10.0))
+    assert world.manoeuvres[1].turn_rate_at(5.0) == 0.0
+
+
+# ------------------------------------------------------- scenario H (V0.4)
+
+
+def scenario_h():
+    return Scenario.from_yaml(REPO_ROOT / "config" / "scenarios" / "H_manoeuvring.yaml")
+
+
+def h_trajectory():
+    return [t for state in scenario_h().build_world().run() for t in state.targets]
+
+
+def test_scenario_h_schedules_two_opposing_ninety_degree_turns():
+    """Reads back what the file's comment block claims.
+
+    Four events, not one: a single turn would measure the response to a manoeuvre
+    onset and nothing else, while two opposing turns also exercise recovery, and a
+    bias that cancelled over one turn would not cancel over two.
+    """
+    scenario = scenario_h()
+
+    assert len(scenario.manoeuvres) == 1
+    _, plan = scenario.manoeuvres[0]
+    assert len(plan.segments) == 2
+
+    first, second = sorted(plan.segments, key=lambda s: s.start_s)
+    assert math.degrees(first.turn_rate_radps * first.duration_s) == pytest.approx(-90.0)
+    assert math.degrees(second.turn_rate_radps * second.duration_s) == pytest.approx(90.0)
+    # Opposing, so the heading returns to where it started.
+    assert plan.total_turn_rad() == pytest.approx(0.0, abs=1e-12)
+
+
+def test_scenario_h_returns_to_its_original_heading():
+    trajectory = h_trajectory()
+
+    assert math.degrees(trajectory[-1].heading_rad) == pytest.approx(
+        math.degrees(trajectory[0].heading_rad), abs=1e-6
+    )
+
+
+def test_scenario_h_holds_a_constant_speed():
+    """A coordinated turn rotates the velocity without changing its length, so the
+    manoeuvre is a pure lateral acceleration. If speed drifted, the 1.56 m/s^2 the
+    scenario advertises would be wrong and so would the process noise derived from it.
+    """
+    speeds = [t.speed_mps for t in h_trajectory()]
+
+    assert max(speeds) - min(speeds) < 1e-5
+    assert speeds[0] == pytest.approx(math.hypot(8.0, 4.0))
+
+
+def test_scenario_h_lateral_acceleration_is_what_the_file_claims():
+    """v * w, the quantity the process noise has to account for."""
+    _, plan = scenario_h().manoeuvres[0]
+    speed_mps = h_trajectory()[0].speed_mps
+    turn_rate_radps = abs(plan.segments[0].turn_rate_radps)
+
+    assert speed_mps * turn_rate_radps == pytest.approx(1.56, abs=0.01)
+
+
+def test_scenario_h_stays_in_a_usable_band_around_the_radar():
+    """Geometry was chosen before the scenario was written, and is pinned here.
+
+    Too close and bearing becomes ill-conditioned while the cross-range error
+    collapses; beyond maximum range the target is simply not detected. Either would
+    confound the manoeuvre response with a geometry change, which is the one thing
+    this scenario must not do.
+    """
+    scenario = scenario_h()
+    radar_x, radar_y = scenario.sensors[0].position_m
+    ranges = [math.hypot(t.x_m - radar_x, t.y_m - radar_y) for t in h_trajectory()]
+
+    assert min(ranges) > 100.0, f"target approaches within {min(ranges):.1f} m of the radar"
+    assert max(ranges) < scenario.sensors[0].max_range_m
+
+
+def test_scenario_h_has_no_clutter_so_the_v0_3_tracker_can_score_it():
+    """Data association arrives at V0.5. Clutter here would measure the missing
+    association rather than the filter -- the same reasoning as scenario G.
+    """
+    assert scenario_h().sensors[0].false_alarm_rate_per_scan == 0.0
+
+
+def test_scenario_h_matches_scenario_g_except_for_the_turns():
+    """The comparison V0.4 rests on. If the two scenarios differed in start position,
+    speed, sensor, seed or duration, any change in the measured error could be
+    attributed to that difference instead of to the manoeuvre.
+    """
+    g = Scenario.from_yaml(REPO_ROOT / "config" / "scenarios" / "G_single_clean.yaml")
+    h = scenario_h()
+
+    assert h.seed == g.seed
+    assert h.simulation == g.simulation
+    assert h.targets[0].state.tolist() == g.targets[0].state.tolist()
+    assert h.sensors[0] == g.sensors[0]
+    assert g.manoeuvres == () and h.manoeuvres != ()

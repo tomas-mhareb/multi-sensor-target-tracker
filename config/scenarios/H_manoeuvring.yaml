@@ -1,0 +1,71 @@
+# Scenario H — single target that manoeuvres. The tuning scenario for V0.4.
+#
+# Scenario G answered "is the filter right?" and could not answer "is q right?",
+# because G's target flies an exactly constant-velocity path. With no unmodelled
+# acceleration there is no model error for Q to represent, so Q contributes about
+# 0.004% of the innovation covariance and the NIS statistic is blind to it. Sweeping q
+# over 500x on G moved the mean NIS from 1.90 to 1.83 while position RMSE doubled.
+# See docs/test-results.md, V0.3.
+#
+# This scenario introduces the thing that was missing: real model error.
+#
+#   0 - 15 s   straight, heading +26.57 deg      the filter converges
+#  15 - 24 s   turn right at 10 deg/s            90 deg, radius 51.2 m
+#  24 - 39 s   straight, heading -63.43 deg      the filter recovers
+#  39 - 48 s   turn left at 10 deg/s             90 deg, back to the original heading
+#  48 - 60 s   straight, heading +26.57 deg
+#
+# Four events, not one. A single turn would measure the filter's response to a
+# manoeuvre onset and nothing else; two turns in opposite directions also exercise
+# recovery, and a bias that cancelled over one turn would not cancel over two.
+#
+# The target holds 8.9443 m/s throughout -- a coordinated turn rotates the velocity
+# vector without changing its length -- so the manoeuvre is a pure lateral
+# acceleration of v*w = 1.56 m/s^2. That number is the whole point of the scenario:
+# the V0.3 process noise intensity of 0.5 m^2/s^3 corresponds to roughly 0.7 m/s^2 of
+# one-sigma unmodelled acceleration, which is less than half of what actually happens
+# here.
+#
+# Geometry was chosen before the scenario was written, not after. The target stays
+# between 121 m and 447 m from the radar for the whole run: never near the sensor,
+# where bearing is ill-conditioned and the cross-range error would collapse, and
+# always well inside the 1000 m maximum range. A trajectory that wandered close to the
+# radar would confound the manoeuvre response with a geometry change.
+#
+# False alarms are off. Data association arrives at V0.5, so clutter would measure the
+# missing association rather than the filter -- the same reasoning as scenario G.
+# Detection probability stays at 0.95 so the measurement interval still varies.
+
+name: H_manoeuvring
+description: Single target flying two opposing 90 degree turns, observed by a noisy radar.
+
+seed: 20260915
+
+simulation:
+  duration_s: 60.0
+  timestep_s: 0.1
+
+targets:
+  - id: 1
+    position_m: [-400.0, 200.0]
+    velocity_mps: [8.0, 4.0]
+    manoeuvres:
+      # Negative is clockwise: angles are counter-clockwise from East
+      # (docs/conventions.md section 2), so a right turn is a negative rate.
+      - start_s: 15.0
+        end_s: 24.0
+        turn_rate_degps: -10.0
+      - start_s: 39.0
+        end_s: 48.0
+        turn_rate_degps: 10.0
+
+sensors:
+  - id: radar_0
+    type: radar
+    position_m: [0.0, 0.0]
+    update_rate_hz: 10.0
+    range_noise_m: 2.0
+    bearing_noise_deg: 1.0
+    detection_probability: 0.95
+    false_alarm_rate_per_scan: 0.0
+    max_range_m: 1000.0

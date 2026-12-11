@@ -21,9 +21,12 @@ from mstt.sim.motion import (
     propagate,
 )
 from mstt.tracking.kalman import (
+    NEES_DOF,
     KalmanFilter,
+    chi_squared_interval,
     chi_squared_two_dof_interval,
     initial_covariance,
+    normalized_estimation_error_squared,
     normalized_innovation_squared,
     process_noise_cv,
 )
@@ -533,3 +536,96 @@ def test_mutating_a_returned_array_cannot_corrupt_the_filter():
     borrowed[0, 0] = -1.0
 
     assert kf.covariance[0, 0] == 25.0
+
+
+# ------------------------------------------------------------ NEES (V0.4)
+
+
+def test_nees_of_a_one_sigma_error_is_one_per_dimension():
+    assert normalized_estimation_error_squared(
+        np.array([2.0, 3.0]), np.diag([4.0, 9.0])
+    ) == pytest.approx(2.0)
+    assert normalized_estimation_error_squared(
+        np.array([1.0, 1.0, 1.0, 1.0]), np.eye(4)
+    ) == pytest.approx(4.0)
+
+
+def test_nees_accounts_for_correlation_in_the_covariance():
+    """An error along a direction the filter considers likely scores lower than the
+    same-sized error across it. Treating P as diagonal would lose exactly that, which
+    is the same mistake as treating the radar's R as diagonal in x and y.
+    """
+    covariance = np.array([[4.0, 3.6], [3.6, 4.0]])
+    along = np.array([1.0, 1.0])
+    across = np.array([1.0, -1.0])
+
+    assert normalized_estimation_error_squared(across, covariance) > (
+        10.0 * normalized_estimation_error_squared(along, covariance)
+    )
+
+
+def test_nees_measures_something_nis_cannot():
+    """The V0.4 finding, in miniature.
+
+    A filter whose estimate is displaced by three sigma has a NEES of 9 per dimension
+    while reporting a covariance that says it should be 1. No amount of innovation
+    checking sees this: NIS compares a one-step prediction against S, and a
+    systematically lagging estimate can keep producing innovations of the expected
+    size while sitting well away from the truth.
+    """
+    covariance = np.eye(2)
+    displaced = np.array([3.0, 0.0])
+
+    assert normalized_estimation_error_squared(displaced, covariance) == pytest.approx(9.0)
+
+
+def test_nees_dof_is_the_state_dimension():
+    assert NEES_DOF == STATE_DIM == 4
+
+
+# ------------------------------------------------ general chi-squared interval
+
+
+def test_the_general_interval_reproduces_the_analytic_two_dof_result():
+    """The analytic result is the check on the iterative one.
+
+    chi_squared_two_dof_interval has a closed form and needs no iteration;
+    chi_squared_interval bisects a series. They must agree, or one of them is wrong.
+    """
+    analytic = chi_squared_two_dof_interval(0.95)
+    bisected = chi_squared_interval(2, 0.95)
+
+    assert bisected[0] == pytest.approx(analytic[0], abs=1e-12)
+    assert bisected[1] == pytest.approx(analytic[1], abs=1e-12)
+
+
+def test_the_four_dof_interval_matches_published_tables():
+    """The interval NEES is judged against. Checked against a value from outside this
+    project, because a self-consistent wrong implementation would be invisible."""
+    lower, upper = chi_squared_interval(4, 0.95)
+
+    assert lower == pytest.approx(0.4844, abs=1e-4)
+    assert upper == pytest.approx(11.1433, abs=1e-4)
+
+
+@pytest.mark.parametrize("dof, lower, upper", [(6, 1.2373, 14.4494), (8, 2.1797, 17.5345)])
+def test_higher_even_dof_intervals_match_published_tables(dof, lower, upper):
+    computed = chi_squared_interval(dof, 0.95)
+
+    assert computed[0] == pytest.approx(lower, abs=1e-3)
+    assert computed[1] == pytest.approx(upper, abs=1e-3)
+
+
+def test_a_wider_confidence_gives_a_wider_interval():
+    narrow = chi_squared_interval(4, 0.50)
+    wide = chi_squared_interval(4, 0.99)
+
+    assert wide[0] < narrow[0] < narrow[1] < wide[1]
+
+
+@pytest.mark.parametrize("dof", [0, -2, 3])
+def test_the_general_interval_rejects_odd_or_non_positive_dof(dof):
+    """Odd degrees of freedom would need the incomplete gamma function and a
+    dependency to go with it, and nothing in this project has an odd statistic."""
+    with pytest.raises(ValueError, match="positive and even"):
+        chi_squared_interval(dof, 0.95)
