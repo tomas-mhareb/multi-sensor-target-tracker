@@ -29,6 +29,263 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
+## V0.4 — 2026-12-11
+
+**Branch:** `feature/manoeuvring-target`
+**Commit under test:** `aea7a20`
+**Platform:** DEV-1 unless stated
+**Scenario under test:** `H_manoeuvring` — scenario G's target, radar, seed, timing and
+noise, with two opposing 90 deg turns at 10 deg/s added (15–24 s right, 39–48 s left)
+and **nothing else changed**. 570 detections of 601 opportunities (94.8%), no false
+alarms. A test asserts H and G agree on seed, timing, start state and sensor, so any
+change in the measured error is attributable to the manoeuvre rather than the geometry.
+
+V0.4 answers the question V0.3 recorded as unanswerable: **is `q = 0.5 m²/s³` right?**
+
+### Test suites
+
+| Suite | Count | Time | Result |
+|---|---|---|---|
+| `pytest python/tests` | **314** | 6.32 s | all pass |
+| `ctest --test-dir build` | **86** | 0.78 s | all pass |
+| `ruff check` / `ruff format --check` | 47 files | — | clean |
+
+The 86 C++ cases are **unchanged** from V0.3 and pass unchanged. V0.4 touches the
+simulator and the analysis tools; the tracking engine is not modified. That the engine
+needed no change to run a manoeuvring target is itself a result about the V0.3
+interface.
+
+Python grew by 79: 33 in `test_manoeuvre.py`, 18 for the manoeuvre schema and scenario
+H in `test_scenario.py`, 14 for estimation consistency in `test_metrics.py`, 13 for
+NEES and the chi-squared intervals in `test_kalman.py`, and 1 elsewhere.
+
+### Requirement verification
+
+| ID | Method | Result |
+|---|---|---|
+| SYS-003 | Test | **Pass** — `measurements.jsonl` and `tracks.jsonl` byte-identical across reruns |
+| SYS-005 | Analysis | **Pass** — 2.1422 m position RMSE after settling, 2.56× better than a raw measurement |
+| SYS-006 | Analysis | **Pass** — mean NIS 2.0026, 94.90% inside the 95% interval |
+| SYS-013 | Test | **Pass** — scheduled coordinated turns, 51 tests |
+| SYS-014 | Analysis | **Fail** — mean NEES 9.19 against an expected 4.0 during turns; see below |
+
+SYS-014 is newly written at V0.4 and is recorded as failing. A requirement the system
+does not meet is listed as unmet.
+
+### Accuracy (SYS-005)
+
+At `q = 0.5 m²/s³`, settling window 5 s.
+
+| | `G_single_clean` (straight) | `H_manoeuvring` |
+|---|---|---|
+| Unfiltered measurement RMSE | 6.8999 m | 5.4890 m |
+| Position RMSE, whole run | 2.0939 m | 2.3656 m |
+| **Position RMSE, after 5 s** | **1.8072 m** | **2.1422 m** |
+| **Velocity RMSE, after 5 s** | **0.6692 m/s** | **1.7119 m/s** |
+| Max position error after 5 s | 5.1067 m | 6.5918 m |
+| Position bias after 5 s | (−0.2973, +0.0024) m | (+0.0242, +0.1196) m |
+| Improvement over one measurement | 3.82× | 2.56× |
+
+Three things in that table are worth reading carefully.
+
+**The unfiltered baseline is *lower* on H, not higher.** H's target spends the second
+half of the run between 121 m and 191 m from the radar instead of 358–447 m, and
+cross-range error is `range × σ_θ`, so its measurements are intrinsically better. The
+improvement factors are therefore **not comparable between the two scenarios** — 2.56×
+against a better baseline is not necessarily worse filtering than 3.82× against a
+worse one. Quoting an improvement factor without its geometry is close to meaningless.
+
+**Velocity RMSE is 2.6× worse on H.** That is the manoeuvre showing up where it should:
+a constant-velocity filter asked to follow a turning target is wrong about velocity
+first and about position only as a consequence.
+
+**The −0.30 m x bias on G does not appear on H.** The converted-measurement bias
+ADR-004 accepts points toward the sensor, and H's trajectory sweeps through a wide
+range of bearings, so the bias largely averages out in Cartesian coordinates. It has
+not been fixed — it has been hidden by geometry, which is a useful reminder that a
+small bias measured on one trajectory says little about another.
+
+### Consistency (SYS-006)
+
+| | `G_single_clean` | `H_manoeuvring` |
+|---|---|---|
+| Mean NIS (expected 2.0) | 1.8717 | **2.0026** |
+| Deviation | −1.53 s.e. | **+0.03 s.e.** |
+| Inside the 95% interval | 0.9455 | 0.9490 |
+| SYS-006 | Pass | Pass |
+
+### Process noise tuning — the question V0.3 could not answer
+
+V0.3 recorded that NIS was blind to `q` on a non-manoeuvring target: varying `q` over
+500× moved the mean from 1.90 to 1.83. With a manoeuvre present the statistic has
+leverage.
+
+**Prediction recorded before measuring.** The sustained lateral acceleration of a
+coordinated turn is `v·ω` = 8.9443 × 0.1745 = **1.5611 m/s²**, so the obvious estimate
+is `q ≈ σ_a² = 2.437 m²/s³`, about five times the V0.3 value.
+
+#### Sweep on `H_manoeuvring`
+
+| q (m²/s³) | Position RMSE | Velocity RMSE | Max error | Mean NIS | Deviation |
+|---|---|---|---|---|---|
+| 0.10 | 3.3874 m | 2.3288 m/s | 10.2203 m | 2.5178 | +6.18 s.e. |
+| 0.25 | 2.5360 m | 1.9422 m/s | 7.7022 m | 2.1428 | +1.70 s.e. |
+| 0.40 | 2.2478 m | 1.7790 m/s | — | 2.0391 | +0.47 s.e. |
+| **0.50** | **2.1422 m** | **1.7119 m/s** | **6.5918 m** | **2.0026** | **+0.03 s.e.** |
+| 0.60 | 2.0698 m | 1.6630 m/s | — | 1.9775 | −0.27 s.e. |
+| 0.80 | 1.9792 m | 1.5976 m/s | — | 1.9447 | −0.66 s.e. |
+| 1.00 | 1.9272 m | 1.5583 m/s | 5.9690 m | 1.9240 | −0.91 s.e. |
+| 2.00 | 1.8531 m | 1.5126 m/s | 5.8430 m | 1.8772 | −1.46 s.e. |
+| 2.40 | 1.8521 m | 1.5229 m/s | 5.9564 m | 1.8678 | −1.58 s.e. |
+| 4.00 | 1.8811 m | 1.6092 m/s | 6.2958 m | 1.8454 | −1.84 s.e. |
+| 10.0 | 2.0191 m | 1.9953 m/s | 6.9205 m | 1.8112 | −2.25 s.e. |
+| 20.0 | 2.1703 m | 2.5013 m/s | 7.3235 m | 1.7847 | −2.57 s.e. |
+
+**Mean NIS reaches exactly 2.0 at `q ≈ 0.51 m²/s³`**, by interpolation between the
+0.50 and 0.55 rows. Position RMSE is minimised separately, near `q = 2.4`.
+
+**The prediction was wrong by a factor of five.** `σ_a² = 2.44` is the peak
+acceleration, but the target turns for only 18 s of 60. Weighting by that 30% duty
+cycle gives a mean-square acceleration of **0.731 m²/s³**, within 1.4× of the measured
+0.51 and far closer than the peak. The white-noise-acceleration intensity should be
+matched to the **mean-square** acceleration over a run, not the peak.
+
+#### Why `q = 0.5` and not `q = 2.4`
+
+Minimum RMSE on H appears to argue for 2.4. Running both candidates on both scenarios
+removes the argument.
+
+| q | G position RMSE | H position RMSE | Sum | G NIS dev | H NIS dev |
+|---|---|---|---|---|---|
+| **0.5** | **1.8072 m** | 2.1422 m | **3.949 m** | −1.53 s.e. | **+0.03 s.e.** |
+| 2.4 | 2.1682 m | **1.8521 m** | 4.020 m | −1.83 s.e. | −1.58 s.e. |
+
+`q = 2.4` buys 0.29 m on H and gives back 0.36 m on G, while being less consistent on
+both. It is worse on aggregate accuracy *and* less honest. There is no trade to make.
+
+The stronger reason is methodological: **NIS can be computed on real sensor data and
+RMSE cannot.** Tuning by RMSE means tuning against ground truth the deployed system
+will never have, and a tuning procedure that cannot be repeated on real data is not a
+procedure. **`q = 0.5 m²/s³` is retained unchanged** — the V0.3 physical argument is
+confirmed, not revised.
+
+### Estimation consistency (SYS-014) — the result that matters
+
+SYS-006 passes everywhere above. A second statistic says the covariance is wrong
+anyway.
+
+NIS compares each **innovation** against the size the filter predicted for it, one step
+ahead, in measurement space. NEES compares the **estimation error** against `P`, in
+state space. A filter that lags a manoeuvring target can keep producing innovations
+consistent with `S` while its estimate sits well away from the truth, and only the
+second check sees that.
+
+At `q = 0.5`, settling window 5 s, 522 samples:
+
+| Run / phase | Samples | Mean NIS (exp. 2.0) | Mean NEES (exp. 4.0) | Verdict |
+|---|---|---|---|---|
+| `G_single_clean`, whole | 522 | 1.81 | **1.873** (−17.2 s.e.) | underconfident |
+| `H_manoeuvring`, whole | 522 | 1.95 | **5.098** (+8.9 s.e.) | overconfident |
+| `H_manoeuvring`, straight (42 s) | 350 | 1.88 | **3.088** (−6.0 s.e.) | underconfident |
+| `H_manoeuvring`, turning (18 s) | 172 | **2.09 — passes** | **9.188** (+24.1 s.e.) | **overconfident by 2.3×** |
+
+**SYS-006 passes in both flight phases while the reported covariance is wrong by a
+factor of 2.3 during the turns.** The whole-run figure of 5.098 understates it: the run
+is 70% straight, and averaging dilutes a serious inconsistency into one that merely
+looks poor. The phase split is what makes it visible, which is why the manoeuvre
+intervals are now recorded in `run_summary.json`.
+
+#### No single `q` fixes it
+
+Bisecting for the intensity at which each phase reaches NEES = 4.0:
+
+| Phase | q for NEES = 4.0 |
+|---|---|
+| Straight | **0.280 m²/s³** |
+| Turning | **1.170 m²/s³** |
+| Ratio | **4.18×** |
+
+Checked at each endpoint:
+
+| Setting | Straight NEES | Turning NEES |
+|---|---|---|
+| `q = 0.280` (straight-optimal) | 4.000 | **17.332** — 4.3× too confident |
+| `q = 1.170` (turn-optimal) | **2.502** — 1.6× too uncertain | 4.000 |
+
+Sweeping further does not help: by `q = 6` both phases are below 4 (underconfident
+everywhere) and the turn is never corrected properly.
+
+This is **not a tuning failure.** It is a measured demonstration that a single-model
+constant-velocity filter cannot be consistent on a target that both cruises and
+manoeuvres, and it is the evidence for a manoeuvre-adaptive filter — an
+interacting-multiple-model bank running constant-velocity and coordinated-turn models
+together — when one is justified. The coordinated-turn model such a filter needs
+already exists in `mstt.sim.motion`.
+
+SYS-014 does not fail the build by default; `--require-sys-014` enforces it. A check
+that fails on every run is a check that gets ignored, which is worse than one that is
+tracked, so enforcement waits for a filter that can pass.
+
+### Determinism (SYS-003)
+
+| Artifact | Result |
+|---|---|
+| `measurements.jsonl`, two runs of scenario H | byte-identical |
+| `tracks.jsonl`, two runs of the tracker | byte-identical |
+
+SHA-256 of `tracks.jsonl` at `q = 0.5`:
+`0633ff9ef20c64c1dafabc1812c916286724182c97e8be3eb0bbff2fa36398b7`
+
+The coordinated-turn transition is exactly the constant-velocity matrix at zero turn
+rate — asserted with `array_equal`, not `approx` — so a scenario whose manoeuvre list
+happens to be empty produces truth byte-identical to one without the key at all.
+
+Target speed holds to **1.1 × 10⁻⁶ m/s** over 601 steps, the accumulated rounding
+expected from repeated matrix application and consistent with the V0.1 drift result.
+
+### Cycle time (not SYS-007)
+
+Five runs on H, 569 updates each, measured around `tracker.process()` only:
+
+| | Mean | Median | Max |
+|---|---|---|---|
+| Range over 5 runs | 0.54–0.57 µs | 0.46–0.49 µs | 12.96–14.78 µs |
+
+Indistinguishable from V0.3's figures on G, which is expected: a turning target changes
+the numbers the filter sees, not how many operations it performs. **This remains a
+single-target measurement and is not a SYS-007 result**; SYS-007 is specified for ten
+targets and stays `Target` until association and track management exist.
+
+### Defects found and corrected during V0.4
+
+1. **A wrong test expectation, not a wrong model.** A fixed 1e-9 tolerance asserted
+   that a turn rate of 1e-6 rad/s should be indistinguishable from straight flight. The
+   observed 1e-7 difference is the real turn, not numerical noise. The test now asserts
+   the mathematical bound, `2·|ω|·Δt`, which is both correct and a stronger statement.
+2. **Dataclass field ordering.** The new `manoeuvre_intervals` field was inserted
+   before non-defaulted fields of `RunSummary`, which fails at import rather than at
+   use. Caught immediately; moved to the end.
+3. **Chi-squared CDF overflow, avoided by analysis rather than by debugging.** The
+   exact interval for the time-averaged NEES would be that of `χ²(n·k)/n`, whose series
+   term peaks near `e^(n·k/2)` and overflows a double once `n·k` reaches a few hundred.
+   The central-limit interval is used instead and is documented as an approximation
+   rather than presented as exact.
+
+### Not yet measured
+
+- **SYS-007** — cycle time for ten targets. Needs association (V0.5) and track
+  management (V0.6).
+- **SYS-008, SYS-009** — track continuity and false-track rate. Undefined with one
+  track and no clutter.
+- **SYS-012** — truth-to-track assignment for multi-target scoring. V0.8.
+- **Whether an IMM filter would meet SYS-014.** The case for building one is now a
+  measurement; its effectiveness is not.
+- **Turn rates other than 10 deg/s, and turns at other ranges.** One manoeuvre
+  magnitude at one geometry. The 4.18× ratio is a result for this scenario, not a
+  general constant.
+
+---
+
 ## V0.3 — 2026-12-11
 
 **Branch:** `feature/kalman-filter`
