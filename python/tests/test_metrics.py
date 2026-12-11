@@ -1,0 +1,373 @@
+"""Tests for the run metrics (SYS-005, SYS-006, SYS-012).
+
+Built on synthetic run directories with errors chosen so every expected figure can be
+worked out by hand. A metrics module tested against a real run can only confirm that
+the number did not change; it cannot confirm the number was ever right.
+"""
+
+from __future__ import annotations
+
+import csv
+import json
+import math
+
+import numpy as np
+import pytest
+
+from mstt.analysis.metrics import (
+    assign_tracks_to_targets,
+    consistency_metrics,
+    error_metrics,
+    evaluate_run,
+    load_truth,
+    measurement_baseline,
+)
+from mstt.io.track_jsonl import TrackEstimate
+
+
+def estimate(t_s, state, nis=2.0, kind="update", track_id=1, covariance=None):
+    return TrackEstimate(
+        kind=kind,
+        t_s=t_s,
+        track_id=track_id,
+        meas_id=0,
+        sensor_id="radar_0",
+        state=np.asarray(state, dtype=np.float64),
+        covariance=np.eye(4) if covariance is None else covariance,
+        nis=nis,
+    )
+
+
+def write_run(tmp_path, truth_rows, track_records, measurements=None, key=None):
+    """Build a run directory on disk, so metrics are read from files as in production."""
+    run_dir = tmp_path / "run"
+    run_dir.mkdir(exist_ok=True)
+
+    with (run_dir / "truth.csv").open("w", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(("t_s", "target_id", "x_m", "y_m", "vx_mps", "vy_mps"))
+        writer.writerows(truth_rows)
+
+    (run_dir / "tracks.jsonl").write_text("".join(json.dumps(r) + "\n" for r in track_records))
+
+    if measurements is not None:
+        (run_dir / "measurements.jsonl").write_text(
+            "".join(json.dumps(m) + "\n" for m in measurements)
+        )
+        with (run_dir / "measurement_truth.csv").open("w", newline="") as handle:
+            writer = csv.writer(handle)
+            writer.writerow(("meas_id", "target_id"))
+            writer.writerows(key or [])
+        (run_dir / "run_summary.json").write_text(
+            json.dumps({"sensor_positions": {"radar_0": [0.0, 0.0]}})
+        )
+
+    return run_dir
+
+
+def track_record(t_s, state, nis=2.0, kind="update", meas_id=0):
+    return {
+        "kind": kind,
+        "t_s": t_s,
+        "track_id": 1,
+        "meas_id": meas_id,
+        "sensor_id": "radar_0",
+        "state": dict(zip(("x_m", "y_m", "vx_mps", "vy_mps"), state, strict=True)),
+        "covariance": np.eye(4).tolist(),
+        "nis": nis,
+    }
+
+
+# ----------------------------------------------------------------- assignment
+
+
+def test_assignment_maps_the_single_track_to_the_single_target():
+    assignment = assign_tracks_to_targets([estimate(0.0, [0, 0, 0, 0], track_id=7)], [3])
+
+    assert assignment == {7: 3}
+    # The point of the mapping: a track_id is invented by the tracker and must never
+    # be assumed equal to a target_id (docs/conventions.md section 5).
+    assert 7 != 3
+
+
+def test_assignment_refuses_more_than_one_track():
+    """A real truth-to-track assignment arrives with SYS-012 at V0.8.
+
+    Refusing is deliberate. Guessing the pairing -- by index, say -- is how a
+    multi-target tracker gets a flattering RMSE from a mapping nobody checked.
+    """
+    estimates = [
+        estimate(0.0, [0, 0, 0, 0], track_id=1),
+        estimate(0.0, [0, 0, 0, 0], track_id=2),
+    ]
+
+    with pytest.raises(ValueError, match="exactly one track"):
+        assign_tracks_to_targets(estimates, [1])
+
+
+def test_assignment_refuses_more_than_one_target():
+    with pytest.raises(ValueError, match="exactly one track"):
+        assign_tracks_to_targets([estimate(0.0, [0, 0, 0, 0])], [1, 2])
+
+
+# --------------------------------------------------------------------- errors
+
+
+def test_position_rmse_is_the_vector_norm_not_the_per_axis_value():
+    """A 3 m error in x and 4 m in y is a 5 m error, not 3.54 m.
+
+    Taking the RMSE per axis and quoting it as "the" position RMSE understates the
+    error a tracker actually makes by about sqrt(2) and is not comparable to any
+    published figure. The two differ by enough to flatter a result.
+    """
+    truth = {(1, 0.0): np.array([0.0, 0.0, 0.0, 0.0])}
+    estimates = [estimate(0.0, [3.0, 4.0, 0.0, 0.0])]
+
+    metrics = error_metrics(estimates, truth, {1: 1})
+
+    assert metrics.position_rmse_m == pytest.approx(5.0)
+    assert metrics.position_rmse_m != pytest.approx(math.sqrt((9 + 16) / 2))
+
+
+def test_rmse_over_several_samples_matches_the_hand_computation():
+    # Errors of 3-4-5 and 6-8-10: RMS of 5 and 10 is sqrt((25 + 100) / 2) = 7.9057.
+    truth = {(1, 0.0): np.zeros(4), (1, 1.0): np.zeros(4)}
+    estimates = [estimate(0.0, [3.0, 4.0, 0, 0]), estimate(1.0, [6.0, 8.0, 0, 0])]
+
+    metrics = error_metrics(estimates, truth, {1: 1})
+
+    assert metrics.samples == 2
+    assert metrics.position_rmse_m == pytest.approx(math.sqrt(125.0 / 2.0))
+    assert metrics.position_max_error_m == pytest.approx(10.0)
+
+
+def test_velocity_rmse_is_computed_separately_from_position():
+    truth = {(1, 0.0): np.zeros(4)}
+    estimates = [estimate(0.0, [100.0, 0.0, 3.0, 4.0])]
+
+    metrics = error_metrics(estimates, truth, {1: 1})
+
+    assert metrics.position_rmse_m == pytest.approx(100.0)
+    assert metrics.velocity_rmse_mps == pytest.approx(5.0)
+
+
+def test_bias_is_reported_separately_from_rmse():
+    """They fail differently and have nothing in common as remedies.
+
+    A consistent +2 m offset and zero-mean scatter of +/-2 m give a similar RMSE; the
+    first is a frame or sensor-position error, the second is just noise.
+    """
+    truth = {(1, 0.0): np.zeros(4), (1, 1.0): np.zeros(4)}
+    biased = [estimate(0.0, [2.0, 0, 0, 0]), estimate(1.0, [2.0, 0, 0, 0])]
+    noisy = [estimate(0.0, [2.0, 0, 0, 0]), estimate(1.0, [-2.0, 0, 0, 0])]
+
+    assert error_metrics(biased, truth, {1: 1}).position_rmse_m == pytest.approx(
+        error_metrics(noisy, truth, {1: 1}).position_rmse_m
+    )
+    assert error_metrics(biased, truth, {1: 1}).position_bias_m[0] == pytest.approx(2.0)
+    assert error_metrics(noisy, truth, {1: 1}).position_bias_m[0] == pytest.approx(0.0)
+
+
+def test_the_settling_window_excludes_early_samples():
+    truth = {(1, 0.0): np.zeros(4), (1, 10.0): np.zeros(4)}
+    estimates = [estimate(0.0, [100.0, 0, 0, 0]), estimate(10.0, [1.0, 0, 0, 0])]
+
+    assert error_metrics(estimates, truth, {1: 1}).samples == 2
+    after = error_metrics(estimates, truth, {1: 1}, since_s=5.0)
+    assert after.samples == 1
+    assert after.position_rmse_m == pytest.approx(1.0)
+
+
+def test_rejects_an_estimate_with_no_matching_truth_row():
+    """Silently scoring the overlap would report a number for a comparison never made."""
+    truth = {(1, 0.0): np.zeros(4)}
+
+    with pytest.raises(ValueError, match="not from the same run"):
+        error_metrics([estimate(99.0, [0, 0, 0, 0])], truth, {1: 1})
+
+
+def test_rejects_a_settling_window_that_excludes_everything():
+    truth = {(1, 0.0): np.zeros(4)}
+
+    with pytest.raises(ValueError, match="no estimates"):
+        error_metrics([estimate(0.0, [0, 0, 0, 0])], truth, {1: 1}, since_s=10.0)
+
+
+# ---------------------------------------------------------------- consistency
+
+
+def test_consistency_excludes_init_rows():
+    """An init row carries no innovation, so its recorded NIS of zero is not a sample.
+
+    Including it would drag the mean down and put one value outside the lower bound,
+    both of which would be artifacts of the schema rather than facts about the filter.
+    """
+    estimates = [
+        estimate(0.0, [0, 0, 0, 0], nis=0.0, kind="init"),
+        estimate(0.1, [0, 0, 0, 0], nis=2.0),
+        estimate(0.2, [0, 0, 0, 0], nis=2.0),
+    ]
+
+    metrics = consistency_metrics(estimates)
+
+    assert metrics.samples == 2
+    assert metrics.mean_nis == pytest.approx(2.0)
+    assert metrics.fraction_inside_interval == pytest.approx(1.0)
+
+
+def test_consistency_interval_and_degrees_of_freedom():
+    metrics = consistency_metrics([estimate(0.0, [0, 0, 0, 0], nis=2.0)])
+
+    assert metrics.degrees_of_freedom == 2
+    assert metrics.expected_mean_nis == pytest.approx(2.0)
+    assert metrics.interval[0] == pytest.approx(0.0506356, abs=1e-7)
+    assert metrics.interval[1] == pytest.approx(7.3777589, abs=1e-7)
+
+
+def test_sys_006_passes_at_the_threshold_and_fails_below_it():
+    """The requirement is a threshold, so both sides of it are worth pinning."""
+    inside = [estimate(float(i), [0, 0, 0, 0], nis=2.0) for i in range(90)]
+    outside = [estimate(float(90 + i), [0, 0, 0, 0], nis=1000.0) for i in range(10)]
+
+    assert consistency_metrics(inside + outside).meets_sys_006
+    assert not consistency_metrics(
+        inside[:89] + outside + [estimate(0.0, [0] * 4, nis=1e3)]
+    ).meets_sys_006
+
+
+def test_standard_errors_match_the_closed_forms():
+    """Chi-squared with k dof has variance 2k, so the mean's s.e. is sqrt(2k/n)."""
+    estimates = [estimate(float(i), [0, 0, 0, 0], nis=2.0) for i in range(100)]
+
+    metrics = consistency_metrics(estimates)
+
+    assert metrics.mean_nis_standard_error == pytest.approx(math.sqrt(4.0 / 100.0))
+    assert metrics.fraction_standard_error == pytest.approx(math.sqrt(0.95 * 0.05 / 100.0))
+    assert metrics.mean_nis_deviation_se == pytest.approx(0.0)
+
+
+def test_a_badly_tuned_filter_fails_the_consistency_check():
+    """The point of SYS-006: a filter can look fine and be dishonest about itself."""
+    estimates = [estimate(float(i), [0, 0, 0, 0], nis=50.0) for i in range(100)]
+
+    metrics = consistency_metrics(estimates)
+
+    assert metrics.fraction_inside_interval == pytest.approx(0.0)
+    assert not metrics.meets_sys_006
+
+
+def test_consistency_rejects_a_run_with_no_updates():
+    with pytest.raises(ValueError, match="no update estimates"):
+        consistency_metrics([estimate(0.0, [0, 0, 0, 0], kind="init")])
+
+
+# ------------------------------------------------------------------- baseline
+
+
+def test_measurement_baseline_scores_the_unfiltered_measurements(tmp_path):
+    """The figure the filter has to beat.
+
+    A measurement placed exactly 10 m from truth must score 10 m, with the polar to
+    Cartesian conversion and the sensor offset applied on the way.
+    """
+    run_dir = write_run(
+        tmp_path,
+        truth_rows=[(0.0, 1, 100.0, 0.0, 0.0, 0.0)],
+        track_records=[track_record(0.0, [100.0, 0.0, 0.0, 0.0], kind="init")],
+        measurements=[
+            {
+                "meas_id": 0,
+                "t_s": 0.0,
+                "sensor_id": "radar_0",
+                "sensor_type": "radar",
+                "frame": "polar",
+                "values": {"range_m": 110.0, "bearing_rad": 0.0},
+                "covariance": [[4.0, 0.0], [0.0, 0.0003]],
+            }
+        ],
+        key=[(0, 1)],
+    )
+
+    baseline = measurement_baseline(run_dir)
+
+    assert baseline.samples == 1
+    assert baseline.position_rmse_m == pytest.approx(10.0)
+
+
+def test_measurement_baseline_refuses_a_cluttered_run(tmp_path):
+    """A false alarm has no true position, so there is nothing to score it against."""
+    run_dir = write_run(
+        tmp_path,
+        truth_rows=[(0.0, 1, 100.0, 0.0, 0.0, 0.0)],
+        track_records=[track_record(0.0, [100.0, 0.0, 0.0, 0.0], kind="init")],
+        measurements=[
+            {
+                "meas_id": 0,
+                "t_s": 0.0,
+                "sensor_id": "radar_0",
+                "sensor_type": "radar",
+                "frame": "polar",
+                "values": {"range_m": 500.0, "bearing_rad": 2.0},
+                "covariance": [[4.0, 0.0], [0.0, 0.0003]],
+            }
+        ],
+        key=[(0, -1)],
+    )
+
+    with pytest.raises(ValueError, match="false alarms"):
+        measurement_baseline(run_dir)
+
+
+# -------------------------------------------------------------- end to end
+
+
+def test_evaluate_run_reads_everything_from_disk(tmp_path):
+    """Exercises the path production uses: files in, RunMetrics out."""
+    truth_rows = [(round(i * 0.1, 6), 1, i * 1.0, 0.0, 10.0, 0.0) for i in range(101)]
+    measurements = [
+        {
+            "meas_id": i,
+            "t_s": round(i * 0.1, 6),
+            "sensor_id": "radar_0",
+            "sensor_type": "radar",
+            "frame": "polar",
+            # Placed 2 m beyond truth along +x, so the baseline RMSE is exactly 2 m.
+            "values": {"range_m": i * 1.0 + 2.0, "bearing_rad": 0.0},
+            "covariance": [[4.0, 0.0], [0.0, 0.0003]],
+        }
+        for i in range(1, 101)
+    ]
+    # Estimates placed 1 m beyond truth, so the filter's RMSE is exactly 1 m and the
+    # improvement factor is exactly 2.
+    records = [track_record(0.0, [0.0, 0.0, 0.0, 0.0], kind="init", meas_id=0)] + [
+        track_record(round(i * 0.1, 6), [i * 1.0 + 1.0, 0.0, 10.0, 0.0], meas_id=i)
+        for i in range(1, 101)
+    ]
+    run_dir = write_run(
+        tmp_path,
+        truth_rows,
+        records,
+        measurements=[
+            {**m, "values": {"range_m": m["meas_id"] * 1.0 + 2.0, "bearing_rad": 0.0}}
+            for m in measurements
+        ],
+        key=[(i, 1) for i in range(1, 101)],
+    )
+
+    metrics = evaluate_run(run_dir, settling_s=1.0)
+
+    assert metrics.track_count == 1
+    assert metrics.estimate_count == 101
+    assert metrics.update_count == 100
+    assert metrics.steady_state.position_rmse_m == pytest.approx(1.0)
+    assert metrics.baseline.position_rmse_m == pytest.approx(2.0)
+    assert metrics.improvement_factor == pytest.approx(2.0)
+    assert metrics.consistency.samples == 100
+
+
+def test_load_truth_rejects_an_empty_file(tmp_path):
+    path = tmp_path / "truth.csv"
+    path.write_text("t_s,target_id,x_m,y_m,vx_mps,vy_mps\n")
+
+    with pytest.raises(ValueError, match="no truth rows"):
+        load_truth(path)

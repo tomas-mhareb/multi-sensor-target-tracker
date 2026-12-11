@@ -88,3 +88,25 @@ jobs:
 
       - name: Tracker executable runs
         run: ./build/apps/tracker --version
+
+      # The whole pipeline, on the platform CON-002 requires: simulate in Python,
+      # track in C++, score in Python. Each of the three steps above proves a part
+      # works in isolation; only this proves they agree about the file between them.
+      #
+      # The evaluation exits non-zero when SYS-006 fails, so a filter that becomes
+      # dishonest about its own uncertainty fails the build rather than quietly
+      # producing a worse number in a report nobody reads.
+      - name: Set up Python for the simulator and the scorer
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Install the Python tooling
+        run: python -m pip install --upgrade pip && python -m pip install -e ./python
+
+      - name: End to end — simulate, track, score
+        run: |
+          python -m mstt.sim.run --scenario config/scenarios/G_single_clean.yaml
+          ./build/apps/tracker --run data/runs/G_single_clean --q 0.5
+          test -s data/runs/G_single_clean/tracks.jsonl
+          python -m mstt.analysis.evaluate --run data/runs/G_single_clean

@@ -1,0 +1,7 @@
+key,value
+sensor_x_m,0
+sensor_y_m,0
+range_noise_m,2
+bearing_noise_deg,1
+process_noise_intensity_mps3,0.5
+initial_velocity_sigma_mps,20
