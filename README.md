@@ -137,8 +137,10 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 |---|---|
 | [`docs/conventions.md`](docs/conventions.md) | **Normative.** Frames, units, angles, time, identifiers, file schemas. If code and this document disagree, the code is wrong |
 | [`docs/requirements.md`](docs/requirements.md) | Numbered requirements with verification methods and a traceability matrix |
-| [`docs/design-decisions.md`](docs/design-decisions.md) | Twelve ADRs: the options considered, the choice, and the reasoning |
+| [`docs/design-decisions.md`](docs/design-decisions.md) | Fourteen ADRs: the options considered, the choice, and the reasoning |
 | [`docs/test-results.md`](docs/test-results.md) | Measured results only. An unmeasured value appears as a `Target` in the requirements, never as a result here |
+| [`docs/v0.3-build-report.md`](docs/v0.3-build-report.md) | How the Kalman filter was built, step by step, with the commit guide |
+| [`docs/v0.4-build-report.md`](docs/v0.4-build-report.md) | How the manoeuvring target and the tuning study were built, step by step |
 
 ## Testing
 
