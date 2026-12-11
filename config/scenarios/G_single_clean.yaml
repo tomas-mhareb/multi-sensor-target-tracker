@@ -1,0 +1,48 @@
+# Scenario G — single target, clutter-free. The filter evaluation scenario for V0.3.
+#
+# Identical target and radar to scenario B, with one change: false_alarm_rate_per_scan
+# is zero. That single change is the whole purpose of the file.
+#
+# Why a separate scenario rather than reusing B. Data association does not arrive
+# until V0.5, so at V0.3 the tracker has no way to decide which of several
+# measurements in a scan came from the target. Feeding it B's clutter would measure
+# the *absence of association*, not the quality of the filter, and the resulting RMSE
+# would describe a component that does not exist yet. The alternative -- reading
+# measurement_truth.csv to discard clutter before the filter sees it -- is exactly the
+# cheating that keeping the evaluation key in a separate file exists to prevent
+# (docs/conventions.md section 6.2). So the scenario is made clean instead of the
+# tracker made omniscient.
+#
+# Detection probability stays at 0.95 rather than being raised to 1.0. Missed
+# detections are kept deliberately: they make the interval between measurements vary
+# between 0.1 s and several tenths of a second, which exercises the one-update-per-
+# measurement cycle of ADR-001 and the time-split invariance of the continuous-time
+# process noise model (ADR-010). A scenario with a perfectly regular measurement
+# cadence would never test either.
+#
+# Scenario B remains the association scenario and is retained unchanged for V0.5.
+
+name: G_single_clean
+description: Single constant-velocity target, noisy radar, no false alarms. Filter evaluation.
+
+seed: 20260915
+
+simulation:
+  duration_s: 60.0
+  timestep_s: 0.1
+
+targets:
+  - id: 1
+    position_m: [-400.0, 200.0]
+    velocity_mps: [8.0, 4.0]
+
+sensors:
+  - id: radar_0
+    type: radar
+    position_m: [0.0, 0.0]
+    update_rate_hz: 10.0
+    range_noise_m: 2.0
+    bearing_noise_deg: 1.0
+    detection_probability: 0.95
+    false_alarm_rate_per_scan: 0.0
+    max_range_m: 1000.0
