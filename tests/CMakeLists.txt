@@ -2,10 +2,12 @@
 # failure names the specific test rather than reporting that "the test binary failed".
 
 add_executable(mstt_unit_tests
-    unit/test_frames.cpp)
+    unit/test_frames.cpp
+    unit/test_kalman_filter.cpp)
 
 target_link_libraries(mstt_unit_tests PRIVATE
     mstt::core
+    mstt::tracking
     GTest::gtest_main)
 
 # Golden vectors are located by absolute path at compile time rather than relative to
