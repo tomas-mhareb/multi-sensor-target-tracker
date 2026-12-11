@@ -271,6 +271,23 @@ targets and stays `Target` until association and track management exist.
    The central-limit interval is used instead and is documented as an approximation
    rather than presented as exact.
 
+### Platform caveat — CI has not run since V0.2
+
+Every GitHub Actions run since 2026-09-15 has ended in `startup_failure`: the workflow
+is never loaded, so no job starts, no step runs, and nothing is reported. GitHub
+records these under a synthetic workflow id with an empty name and the path
+`BuildFailed`, which is why they never appeared as a failing check on a pull request
+and went unnoticed across two releases.
+
+**It is not the workflow file.** A branch carrying the file byte-identical to the
+version that succeeded fifteen times was pushed as a test, and it also failed to
+start. The cause is account- or repository-level.
+
+Nothing measured in this document is affected — every figure was produced on DEV-1 and
+is recorded with its platform. What is affected is the **claim that these results also
+hold on Ubuntu**. That claim has not been verified since V0.2 and should be read as
+unverified until a workflow run completes.
+
 ### Not yet measured
 
 - **SYS-007** — cycle time for ten targets. Needs association (V0.5) and track
