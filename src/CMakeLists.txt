@@ -31,3 +31,23 @@ target_link_libraries(mstt_sensors PUBLIC mstt::core)
 
 mstt_set_target_warnings(mstt_sensors)
 mstt_enable_sanitizers(mstt_sensors)
+
+add_library(mstt_io
+    io/MeasurementReader.cpp
+    io/RunSummary.cpp
+    io/TrackWriter.cpp)
+add_library(mstt::io ALIAS mstt_io)
+
+target_include_directories(mstt_io PUBLIC ${PROJECT_SOURCE_DIR}/include)
+# nlohmann_json is PRIVATE: the JSON library appears nowhere in mstt/io's public
+# headers, so nothing downstream has to compile a 25,000-line header, and the parser
+# can be replaced without touching a single consumer.
+target_link_libraries(mstt_io
+    PUBLIC mstt::core
+    PRIVATE nlohmann_json::nlohmann_json)
+
+mstt_set_target_warnings(mstt_io)
+mstt_enable_sanitizers(mstt_io)
+
+target_sources(mstt_tracking PRIVATE tracking/SingleTargetTracker.cpp)
+target_link_libraries(mstt_tracking PUBLIC mstt::io mstt::sensors)

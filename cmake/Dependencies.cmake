@@ -52,3 +52,26 @@ if(MSTT_BUILD_TESTS)
 
     FetchContent_MakeAvailable(googletest)
 endif()
+
+# nlohmann/json: the measurement stream's parser.
+#
+# ADR-005 froze the measurement schema as JSON Lines, so the engine needs a JSON
+# reader. Pinned to v3.11.3 rather than the newest release for the same reason Eigen
+# is pinned to 3.4.0: it is the version Ubuntu 24.04 ships as nlohmann-json3-dev, so
+# the fetched build and a system build of this project compile the same sources.
+#
+# SYSTEM for the same reason as the others -- this project's warning set rejects
+# constructs a 25,000-line header legitimately uses, and warnings we cannot act on are
+# worse than no warnings.
+FetchContent_Declare(
+    nlohmann_json
+    GIT_REPOSITORY https://github.com/nlohmann/json.git
+    GIT_TAG v3.11.3
+    GIT_SHALLOW TRUE
+    GIT_PROGRESS TRUE
+    SYSTEM)
+
+set(JSON_BuildTests OFF CACHE BOOL "" FORCE)
+set(JSON_Install OFF CACHE BOOL "" FORCE)
+
+FetchContent_MakeAvailable(nlohmann_json)

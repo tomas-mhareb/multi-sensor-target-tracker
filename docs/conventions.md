@@ -165,7 +165,7 @@ formatting is what makes SYS-003 (bit-identical reruns) mechanically checkable â
 byte comparison of two runs either matches or it does not.
 
 Later schemas (`measurements.jsonl`, `tracks.jsonl`) are defined when the components
-that produce them are built, in V0.2 and V0.3.
+that produce them are built, in V0.2 and V0.3; see sections 6.2 and 6.4.
 
 ### 6.2 Sensor measurements -- `measurements.jsonl` (V0.2)
 
@@ -206,7 +206,49 @@ would score perfectly on data association while implementing none, and the resul
 metrics would be meaningless. This is the same reasoning as `track_id != target_id` in
 section 5.
 
-### 6.3 Run directory layout
+### 6.4 Tracker output -- `tracks.jsonl` (V0.3)
+
+One JSON object per line, written in ascending `t_s` order: the tracker's estimate
+after processing one measurement. This is the file every metric is computed from.
+
+```json
+{"kind": "update", "t_s": 1.2, "track_id": 1, "meas_id": 42, "sensor_id": "radar_0",
+ "state": {"x_m": -392.4, "y_m": 204.8, "vx_mps": 7.93, "vy_mps": 4.09},
+ "covariance": [[2.1, 0.3, 0.9, 0.1], [0.3, 1.8, 0.1, 0.8],
+                [0.9, 0.1, 1.2, 0.0], [0.1, 0.8, 0.0, 1.1]],
+ "nis": 1.874}
+```
+
+| Field | Meaning |
+|---|---|
+| `kind` | `init` for the measurement that started the track, `update` thereafter |
+| `t_s` | Simulation time of the measurement this estimate incorporates |
+| `track_id` | Assigned by the tracker. **Never assume it equals a `target_id`** -- see section 5 |
+| `meas_id` | The measurement incorporated, so a run can be scored without re-deriving which measurement went where |
+| `sensor_id` | Which sensor produced that measurement |
+| `state` | The estimate: position in metres, velocity in metres per second |
+| `covariance` | The full symmetric 4x4 P, row-major, in state order `[x, y, vx, vy]` |
+| `nis` | `nu' S^-1 nu` for an `update` row; **zero and meaningless on an `init` row** |
+
+`kind` exists because an `init` row carries no innovation. Including its NIS in the
+SYS-006 statistic would add a value that is not a sample of the chi-squared
+distribution at all, biasing the result downward.
+
+The covariance is written in full rather than as its upper triangle. That costs six
+numbers a line and saves every consumer from reconstructing a symmetric matrix, which
+is a step that can be got wrong silently.
+
+Precision follows the same rule as the other files -- values are rounded at the
+boundary so two runs of one scenario compare byte for byte (SYS-003) -- with state at
+**6 decimals**, matching `truth.csv` so an estimate and the truth it is scored against
+are recorded at the same resolution, and covariance at **9 decimals**. Fewer places
+for a track covariance than the 12 used for a measurement covariance, deliberately: a
+measurement covariance holds a bearing variance around `3e-4 rad^2` and needs them,
+while a track covariance spans roughly `1e-2` to `4e2 m^2` over a run, where 9
+decimals still keeps seven significant figures at the small end and 12 would record
+bits that differ between platforms.
+
+### 6.5 Run directory layout
 
 Every scenario run writes to its own directory under `data/runs/`, which is
 git-ignored because it is a build product reproducible from config.
@@ -216,9 +258,9 @@ data/runs/<scenario_name>/
   truth.csv               # V0.1  ground truth from the simulator
   measurements.jsonl      # V0.2  noisy sensor measurements (tracker input)
   measurement_truth.csv   # V0.2  evaluation key, never read by the tracker
-  tracks.jsonl        # V0.3  tracker output
-  metrics.json        # V0.8  computed performance metrics
-  run.log             # structured log
+  tracks.jsonl            # V0.3  tracker output
+  metrics.json            # V0.3  computed performance metrics
+  run.log                 # V0.6  structured log
 ```
 
 ## 7. Worked example

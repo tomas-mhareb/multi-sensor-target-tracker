@@ -385,3 +385,52 @@ form agrees with the short form at the optimal gain — which proves the longer
 expression was transcribed correctly, the reason to prefer it being numerical rather
 than algebraic. The C++ implementation uses the identical form; the golden vectors
 would not agree otherwise.
+
+---
+
+## ADR-012 — nlohmann/json for the measurement stream, parsed in insertion order
+
+**Status:** Accepted · V0.3
+
+**Context.** ADR-005 froze the measurement schema as JSON Lines, so the C++ engine
+needs a JSON reader. It had none.
+
+**Options.**
+
+| Option | Pros | Cons |
+|---|---|---|
+| Hand-written parser for this one schema | No dependency; nothing unused is compiled | Rejected — the schema is frozen but not trivial (nested object, nested array of arrays, string escaping, number formats), and a parser is a classic source of quiet off-by-one and precision bugs. This project's purpose is the tracking, and a bug here would be debugged as a tracking bug |
+| RapidJSON | Fastest; SAX parsing avoids building a document | Rejected — the performance that justifies it is not needed. Reading is excluded from the SYS-007 cycle measurement, and ADR-005 says file replay is a transport adapter to be replaced by UDP. Its API also costs more to read |
+| nlohmann/json | Ubiquitous, header-only, obvious API, good diagnostics | **Accepted** |
+
+**Decision.** nlohmann/json, pinned to `v3.11.3` by `FetchContent` with `SYSTEM`,
+linked `PRIVATE` to `mstt::io`.
+
+**Reasoning.** Parsing is not on the critical path and not the subject of this
+project, so the criterion is reading cost and diagnostic quality rather than
+throughput. `v3.11.3` rather than the newest release for the reason Eigen is pinned at
+3.4.0 (ADR-007): it is what Ubuntu 24.04 ships as `nlohmann-json3-dev`, so the fetched
+build and a future system build compile the same sources.
+
+`PRIVATE` matters. The library appears nowhere in `mstt/io`'s public headers, so no
+consumer compiles a 25,000-line header, and the parser can be replaced without
+touching a single caller.
+
+**The order-preserving type is the substance of this decision, not a detail.**
+`nlohmann::json` stores objects in a `std::map` and hands keys back alphabetically. A
+radar measurement is written `{"range_m": ..., "bearing_rad": ...}`, and the schema
+states that `values` is ordered as the covariance rows are ordered. Sorted
+alphabetically, `bearing_rad` comes first — so the default type would pair `4 m²` of
+range variance with a bearing in radians on **every measurement in the file**.
+
+That failure has no symptom at the point of the mistake. The resulting matrix is still
+symmetric and still positive definite; it is a perfectly valid covariance about the
+wrong two quantities. The filter would run, the covariance would shrink, the output
+would look like a track, and the track would be meaningless. The engine therefore
+parses with `nlohmann::ordered_json`, and the expected order is checked again where the
+measurement model is applied — two independent guards, because this is the single
+cheapest way to produce confident nonsense in the whole system.
+
+**Consequence.** `mstt::io` is the only module that knows the input is JSON.
+`test_measurement_io.cpp` asserts the value order survives a round trip, and the
+tracker rejects a swapped pair outright.

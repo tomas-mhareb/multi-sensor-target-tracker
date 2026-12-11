@@ -5,6 +5,7 @@ add_executable(mstt_unit_tests
     unit/test_frames.cpp
     unit/test_kalman_filter.cpp
     unit/test_kalman_golden_vectors.cpp
+    unit/test_measurement_io.cpp
     unit/test_radar_measurement_model.cpp)
 
 target_link_libraries(mstt_unit_tests PRIVATE
