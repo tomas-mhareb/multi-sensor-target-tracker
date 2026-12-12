@@ -148,12 +148,15 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 (macOS, Intel i7-8559U); platform definitions are in
 [`docs/test-results.md`](docs/test-results.md).
 
-> **CI is not currently running.** Every GitHub Actions run since 2026-09-15 has ended
-> in `startup_failure` — the workflow never loads, so no job starts and nothing is
-> tested. It is not the workflow file: a branch carrying the file byte-identical to
-> the version that succeeded fifteen times also failed to start. The cause is
-> account- or repository-level. Until it is resolved **the Ubuntu results are
-> unverified**, and only the DEV-1 figures stand.
+> **CI is not currently running.** No GitHub Actions job has run since 2026-09-15.
+> The workflow itself is fine — it loads and both jobs are created — but GitHub
+> refuses to assign a runner, reporting:
+>
+> > The job was not started because your account is locked due to a billing issue.
+>
+> That is an account-level block and no change to this repository can clear it. Until
+> it is resolved **the Ubuntu results are unverified**, and only the DEV-1 figures
+> stand.
 
 The cross-language contract is verified in both directions ([ADR-008](docs/design-decisions.md)):
 committed golden vectors pin the Python reference, and the C++ engine is asserted

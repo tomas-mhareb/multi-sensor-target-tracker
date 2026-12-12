@@ -271,22 +271,41 @@ targets and stays `Target` until association and track management exist.
    The central-limit interval is used instead and is documented as an approximation
    rather than presented as exact.
 
-### Platform caveat — CI has not run since V0.2
+### Platform caveat — no CI job has run since V0.2
 
-Every GitHub Actions run since 2026-09-15 has ended in `startup_failure`: the workflow
-is never loaded, so no job starts, no step runs, and nothing is reported. GitHub
-records these under a synthetic workflow id with an empty name and the path
-`BuildFailed`, which is why they never appeared as a failing check on a pull request
-and went unnoticed across two releases.
+No GitHub Actions job has executed since 2026-09-15. Two distinct faults, diagnosed in
+that order:
 
-**It is not the workflow file.** A branch carrying the file byte-identical to the
-version that succeeded fifteen times was pushed as a test, and it also failed to
-start. The cause is account- or repository-level.
+**1. `startup_failure` (2026-09-15 to 2026-12-12).** The workflow was never loaded, so
+no job was created. GitHub recorded these under a synthetic workflow id with an empty
+name and the path `BuildFailed`, which is why they never appeared as a failing check
+on a pull request and went unnoticed across two releases.
 
-Nothing measured in this document is affected — every figure was produced on DEV-1 and
-is recorded with its platform. What is affected is the **claim that these results also
-hold on Ubuntu**. That claim has not been verified since V0.2 and should be read as
-unverified until a workflow run completes.
+Two candidate causes were tested and eliminated before the real one was found. A
+non-ASCII character introduced in V0.3 was the only such character in a file that
+previously had none — a fair suspect, and wrong: the corrected file still failed. A
+branch carrying the workflow byte-identical to the version that had succeeded fifteen
+times also failed, which ruled out the file entirely.
+
+**Cause: the repository was private on a free account**, where Actions minutes are
+capped. Making it public resolved this: the workflow now loads and registers under the
+real CI workflow with both jobs created and their runner labels resolved.
+
+**2. Jobs created but never started (2026-12-12 onward).** Both jobs now reach the
+queue and are abandoned two seconds later with no runner assigned. GitHub's annotation
+states the reason:
+
+> The job was not started because your account is locked due to a billing issue.
+
+Public repositories do not consume Actions minutes, but a locked account blocks
+Actions regardless of repository visibility. This is an account-level block and no
+change to this repository can clear it.
+
+**What this affects.** Nothing measured in this document: every figure was produced on
+DEV-1 and is recorded with its platform. What is affected is the **claim that these
+results also hold on Ubuntu**. That has not been verified since V0.2, and whether the
+suites pass there is genuinely unknown — the V0.3 and V0.4 code has never been
+compiled or run on Linux.
 
 ### Not yet measured
 
