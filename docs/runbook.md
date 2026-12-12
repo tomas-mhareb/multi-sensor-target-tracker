@@ -1,0 +1,357 @@
+# Runbook
+
+Every command needed to build this project, run it, reproduce every measured number,
+and release a version. Written to be followed by hand, one block at a time, from a
+clean clone.
+
+All commands run from the repository root unless stated.
+
+---
+
+## 1. First-time setup
+
+### Prerequisites
+
+| Tool | Version used on DEV-1 | Install on macOS |
+|---|---|---|
+| Python | 3.13 | `brew install python@3.13` |
+| CMake | 4.4.5 | `brew install cmake` |
+| Ninja | 1.13.2 | `brew install ninja` |
+| A C++17 compiler | Homebrew clang 21.1.1 | `brew install llvm` |
+| `gh` (release steps only) | — | `brew install gh` |
+
+Eigen, GoogleTest and nlohmann/json are **not** installed by hand. CMake fetches them,
+pinned to the versions in `cmake/Dependencies.cmake`.
+
+### Python environment
+
+```bash
+python3 -m venv .venv
+```
+
+```bash
+.venv/bin/pip install --upgrade pip && .venv/bin/pip install -e "./python[dev]"
+```
+
+Every Python command below uses `.venv/bin/python` explicitly, so none of them depend
+on the virtual environment being activated. If you prefer to activate it:
+
+```bash
+source .venv/bin/activate
+```
+
+### C++ build
+
+```bash
+cmake -B build -G Ninja
+```
+
+```bash
+cmake --build build
+```
+
+To build the way CI does, with warnings promoted to errors:
+
+```bash
+cmake -B build -G Ninja -DMSTT_WARNINGS_AS_ERRORS=ON && cmake --build build
+```
+
+Use that before committing C++ changes. The default local build leaves warnings as
+warnings so it stays possible to compile mid-way through writing something.
+
+---
+
+## 2. Run the tests
+
+Python — 314 tests, about 6 seconds:
+
+```bash
+.venv/bin/python -m pytest python/tests -q
+```
+
+C++ — 86 tests, about 0.8 seconds:
+
+```bash
+ctest --test-dir build --output-on-failure
+```
+
+Lint and formatting, both of which CI enforces:
+
+```bash
+.venv/bin/ruff check python scripts && .venv/bin/ruff format --check python scripts
+```
+
+Everything at once:
+
+```bash
+.venv/bin/ruff check python scripts && .venv/bin/ruff format --check python scripts && .venv/bin/python -m pytest python/tests -q && ctest --test-dir build
+```
+
+---
+
+## 3. Run the pipeline
+
+Four stages: simulate in Python, track in C++, score in Python, plot in Python.
+
+```bash
+.venv/bin/python -m mstt.sim.run --scenario config/scenarios/H_manoeuvring.yaml
+```
+
+```bash
+./build/apps/tracker --run data/runs/H_manoeuvring --q 0.5
+```
+
+```bash
+.venv/bin/python -m mstt.analysis.evaluate --run data/runs/H_manoeuvring
+```
+
+```bash
+.venv/bin/python -m mstt.viz.plot_tracks --run data/runs/H_manoeuvring
+```
+
+Substitute any scenario name for `H_manoeuvring`. The eight available are in
+`config/scenarios/`:
+
+| Scenario | What it is for |
+|---|---|
+| `A_single_cv` | One target, no noise. The simplest possible check |
+| `B_single_noisy` | One target with radar noise and clutter |
+| `C_multi_target` | Ten targets. No sensors yet — truth only |
+| `D_crossing` | Two targets whose paths cross. Waiting for V0.5 association |
+| `E_missed_detections` | Low detection probability |
+| `F_false_alarms` | Clutter-dominated |
+| `G_single_clean` | **V0.3 evaluation scenario.** Constant velocity, no clutter |
+| `H_manoeuvring` | **V0.4 tuning scenario.** Two opposing 90 degree turns |
+
+Only `G_single_clean` and `H_manoeuvring` can be tracked end to end at V0.4. The
+others either have no sensors or contain clutter, and data association does not arrive
+until V0.5.
+
+### What each run directory contains
+
+| File | Written by | Notes |
+|---|---|---|
+| `truth.csv` | simulator | Ground truth |
+| `measurements.jsonl` | simulator | **The tracker's only input** |
+| `measurement_truth.csv` | simulator | Evaluation key. The tracker never reads it |
+| `run_summary.json` | simulator | Sensors, positions, and when each target manoeuvred |
+| `tracks.jsonl` | tracker (C++) | State estimates and covariances |
+| `metrics.json` | evaluator | RMSE, NIS, NEES |
+| `tracks.png` | plotter | Trajectory, position error, NIS against time |
+
+`data/` is git-ignored. Everything in it is reproducible from `config/`.
+
+---
+
+## 4. Reproduce the measured results
+
+Every number in [`test-results.md`](test-results.md) comes from these commands.
+
+### The headline accuracy and consistency figures
+
+```bash
+for s in G_single_clean H_manoeuvring; do .venv/bin/python -m mstt.sim.run --scenario "config/scenarios/$s.yaml" && ./build/apps/tracker --run "data/runs/$s" --q 0.5 && .venv/bin/python -m mstt.analysis.evaluate --run "data/runs/$s"; done
+```
+
+Expect, after a 5 s settling window:
+
+| | `G_single_clean` | `H_manoeuvring` |
+|---|---|---|
+| Position RMSE | 1.8072 m | 2.1422 m |
+| Velocity RMSE | 0.6692 m/s | 1.7119 m/s |
+| Mean NIS | 1.8717 | 2.0026 |
+| Mean NEES, turning phase | — | 9.188 |
+
+These are exact, not approximate: the pipeline is deterministic for a fixed seed
+(SYS-003).
+
+### The process-noise sweep
+
+Reproduces the V0.4 tuning table. Takes about a minute.
+
+```bash
+for q in 0.1 0.25 0.5 1.0 2.0 2.4 4.0 10.0 20.0; do ./build/apps/tracker --run data/runs/H_manoeuvring --q "$q" >/dev/null && echo -n "q=$q  " && .venv/bin/python -c "from mstt.analysis.metrics import evaluate_run; m=evaluate_run('data/runs/H_manoeuvring',settling_s=5.0); print(f'posRMSE {m.steady_state.position_rmse_m:.4f}  meanNIS {m.consistency.mean_nis:.4f} ({m.consistency.mean_nis_deviation_se:+.2f} s.e.)')"; done
+```
+
+Put the run back to the chosen value afterwards:
+
+```bash
+./build/apps/tracker --run data/runs/H_manoeuvring --q 0.5 && .venv/bin/python -m mstt.analysis.evaluate --run data/runs/H_manoeuvring
+```
+
+### Determinism (SYS-003)
+
+```bash
+.venv/bin/python -m mstt.sim.run --scenario config/scenarios/H_manoeuvring.yaml && cp data/runs/H_manoeuvring/measurements.jsonl /tmp/m1.jsonl && .venv/bin/python -m mstt.sim.run --scenario config/scenarios/H_manoeuvring.yaml && cmp /tmp/m1.jsonl data/runs/H_manoeuvring/measurements.jsonl && echo "identical"
+```
+
+### Cross-language agreement (ADR-008)
+
+The Python reference filter and the C++ engine are verified against the same golden
+vectors, from both sides:
+
+```bash
+.venv/bin/python -m pytest python/tests/test_kalman_golden_vectors.py -v
+```
+
+```bash
+ctest --test-dir build -R GoldenVector --output-on-failure
+```
+
+Regenerate the golden vectors — only when the filter is **deliberately** changed:
+
+```bash
+.venv/bin/python scripts/generate_kalman_golden_vectors.py
+```
+
+---
+
+## 5. Release procedure
+
+The branching model is `main` / `develop` / feature branches. Features merge to
+`develop`; `develop` merges to `main` for a release; tags live on `main`'s release
+merge commits.
+
+### Start a feature
+
+```bash
+git checkout develop && git pull && git checkout -b feature/<name>
+```
+
+### Before committing
+
+```bash
+.venv/bin/ruff format python scripts && .venv/bin/ruff check python scripts && .venv/bin/python -m pytest python/tests -q
+```
+
+```bash
+cmake -B build -G Ninja -DMSTT_WARNINGS_AS_ERRORS=ON && cmake --build build && ctest --test-dir build --output-on-failure
+```
+
+### Open the pull request
+
+```bash
+git push -u origin feature/<name>
+```
+
+```bash
+gh pr create --base develop
+```
+
+**Base `develop`, not `main`.** A feature branch targeting `main` bypasses the
+integration branch.
+
+### Release to main
+
+Bump the version in all three places first — `CMakeLists.txt`,
+`python/pyproject.toml`, `python/mstt/__init__.py`. A test enforces that they agree:
+
+```bash
+.venv/bin/python -m pytest python/tests/test_version.py -v
+```
+
+Then:
+
+```bash
+gh pr create --base main --head develop --title "Release v<X.Y.Z>"
+```
+
+After it is merged:
+
+```bash
+git checkout main && git pull
+```
+
+```bash
+git tag -a v<X.Y.Z> -m "V<X.Y> - <one line>" && git push origin v<X.Y.Z>
+```
+
+**Tag only a merged commit**, and check the version files at that commit match the tag:
+
+```bash
+git show v<X.Y.Z>:CMakeLists.txt | grep VERSION && git show v<X.Y.Z>:python/pyproject.toml | grep '^version'
+```
+
+---
+
+## 6. Continuous integration
+
+### Current status
+
+**No CI job has run since 2026-09-15.** Two faults, in sequence:
+
+1. **`startup_failure`** — the workflow never loaded. Cause: the repository was
+   private on a free account, where Actions minutes are capped. **Resolved** by making
+   the repository public.
+2. **Jobs created but never started** — both jobs are abandoned with no runner
+   assigned. GitHub's check-run annotation gives the reason:
+
+   > The job was not started because your account is locked due to a billing issue.
+
+   This is account-level. Nothing in this repository can clear it.
+
+### Clearing the billing lock
+
+Not scriptable — it is a web-only flow:
+
+1. Open <https://github.com/settings/billing>
+2. Settle any outstanding invoice and confirm the payment method is valid
+3. Check <https://github.com/settings/billing/spending_limit> for a limit of zero
+
+Public repositories do not consume Actions minutes, so once the account is unlocked
+nothing further should be needed.
+
+### Checking whether CI is working
+
+```bash
+gh run list --limit 5 --json databaseId,headSha,status,conclusion,workflowName --jq '.[] | "\(.databaseId)  \(.headSha[0:7])  \(.status)/\(.conclusion)  \(.workflowName)"'
+```
+
+A healthy run shows `workflowName` as **`CI`**. A run showing an empty name is a
+startup failure, which means the workflow could not be loaded at all.
+
+When a run fails with no visible reason, the cause is often only in the check-run
+annotation, which neither the run summary nor the logs display:
+
+```bash
+for id in $(gh api "repos/tomas-mhareb/multi-sensor-target-tracker/commits/$(git rev-parse HEAD)/check-runs" --jq '.check_runs[].id'); do gh api "repos/tomas-mhareb/multi-sensor-target-tracker/check-runs/$id/annotations" --jq '.[] | "[\(.annotation_level)] \(.message)"'; done
+```
+
+### Triggering CI by hand
+
+The workflow accepts `workflow_dispatch`, added because a run that fails at startup
+cannot be re-run. GitHub only offers a manual trigger once the `workflow_dispatch` key
+is present on the **default branch**, so this works after the branch carrying it has
+been merged to `main`:
+
+```bash
+gh workflow run ci.yml --ref develop
+```
+
+```bash
+gh run watch
+```
+
+### What CI runs
+
+| Job | Steps |
+|---|---|
+| **Python lint and unit tests** | `ruff check`, `ruff format --check`, `pytest`, simulator smoke test |
+| **C++ build and unit tests** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then the full pipeline over both `G_single_clean` and `H_manoeuvring` |
+
+The scorer exits non-zero when SYS-006 fails, so a filter that becomes dishonest about
+its own uncertainty fails the build.
+
+---
+
+## 7. Known limitations at V0.4
+
+| Limitation | Resolved at |
+|---|---|
+| One target, one track, no data association | V0.5 |
+| SYS-014 fails during manoeuvres; no single `q` satisfies both flight phases | needs an IMM filter |
+| SYS-007 cycle time unmeasured; 0.47 us single-target is a floor, not a result | V0.5–V0.6 |
+| **The C++ engine has never been compiled or run on Linux** | first green CI run |
+
+The last one is the consequence of the CI outage and is the reason CON-002, which
+requires Linux support, should be read as unverified rather than met.
