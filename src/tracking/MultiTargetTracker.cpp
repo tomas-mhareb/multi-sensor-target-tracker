@@ -126,17 +126,33 @@ MultiTargetTracker::process_scan(const std::vector<io::Measurement>& scan) {
     const Eigen::Matrix<double, 2, core::kStateDim> measurement_matrix =
         sensors::position_measurement_matrix();
 
+    // Two matrices from one pass. The gate tests the NIS; the solver minimises
+    // nis + ln|S| (ADR-018). Both come out of the same S, which is why they are read
+    // together rather than in two loops -- a gate and a cost disagreeing about S would
+    // be a defect with no symptom until a track quietly lost its target.
+    //
+    // ln|S| is a full matrix here and not one value per track, because ADR-004 feeds
+    // the filter *converted* radar measurements: R_xy is the polar R sandwiched with
+    // the conversion Jacobian, so |R_xy| = r^2 sigma_r^2 sigma_theta^2 and depends on
+    // the measurement's own range. On F_false_alarms, where clutter is uniform across
+    // the radar's reach, the measured spread in ln|R| is 19.447 -- more than the whole
+    // gate at p = 0.9999.
     Eigen::MatrixXd nis_values(track_count, measurement_count);
+    Eigen::MatrixXd log_determinants(track_count, measurement_count);
     for (Eigen::Index row = 0; row < track_count; ++row) {
         const Track& track = tracks_[static_cast<std::size_t>(row)];
         for (Eigen::Index column = 0; column < measurement_count; ++column) {
             const auto& candidate = converted[static_cast<std::size_t>(column)];
-            nis_values(row, column) = track.filter.innovation_statistic<2>(
+            const auto statistics = track.filter.innovation_statistics<2>(
                 candidate.position_m, measurement_matrix, candidate.covariance);
+            nis_values(row, column) = statistics.nis;
+            log_determinants(row, column) = statistics.log_determinant;
         }
     }
 
-    const Assignment assignment = associate(nis_values, gate_threshold(config_.gate_probability));
+    const Assignment assignment =
+        associate(nis_values, gate_threshold(config_.gate_probability),
+                  association_cost(nis_values, log_determinants));
 
     // Records are built as the work happens but their status is filled in afterwards,
     // because a track's status for this scan is not decided until every track's
