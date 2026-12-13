@@ -19,6 +19,7 @@
 #include "mstt/io/MeasurementReader.hpp"
 #include "mstt/io/RunSummary.hpp"
 #include "mstt/io/TrackWriter.hpp"
+#include "mstt/io/TrackerConfigWriter.hpp"
 #include "mstt/logging/Logger.hpp"
 #include "mstt/tracking/MultiTargetTracker.hpp"
 
@@ -191,6 +192,13 @@ int run(const Options& options) {
     mstt::io::MeasurementReader reader(measurements_path);
     mstt::io::TrackWriter writer(options.out_path);
 
+    // Written before the run rather than after, so that a run interrupted part way
+    // still leaves behind what it was tuned with. The tracker's own constructor has
+    // already rejected an unusable lifecycle by this point, so the file never records
+    // a configuration the engine refused.
+    const std::string config_path = options.run_dir + "/tracker_config.json";
+    mstt::io::write_tracker_config(config_path, options.tracker);
+
     // t_s = 0 for the run's own records: the first scan's timestamp is not known until
     // it has been read, and the run does begin at simulation time zero by the
     // convention of section 4. Configuration is recorded because a log that cannot say
@@ -284,7 +292,7 @@ int run(const Options& options) {
               << " deleted (" << tracker.tracks_deleted_unconfirmed() << " never confirmed)\n"
               << "cycle time        : mean " << std::setprecision(2) << mean_us << " us, median "
               << cycle_us[cycle_us.size() / 2] << " us, max " << cycle_us.back() << " us per scan\n"
-              << "written           : " << options.out_path << "\n"
+              << "written           : " << options.out_path << ", " << config_path << "\n"
               << "log               : " << options.log_path << " ("
               << mstt::logging::to_string(logger.threshold()) << " and above, " << logger.emitted()
               << " emitted, " << logger.suppressed() << " suppressed)\n";

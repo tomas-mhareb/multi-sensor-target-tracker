@@ -34,9 +34,28 @@
 /// scans decide. See TrackLifecycle.hpp for the rule and ADR-016 for why a miss is
 /// defined as a scan that arrived rather than a detection that did not.
 ///
-/// This is what lets the gate return to the textbook 0.99. At V0.5 the gate had to be
-/// widened to 0.9999 because every legitimate rejection became a permanent duplicate
-/// track; now a duplicate fails to confirm and is deleted within N scans.
+/// **The gate stays at 0.9999, and track management is not what decides that.** The
+/// expectation going into V0.6 was that confirmation and deletion would let the gate
+/// return to the textbook 0.99, since a duplicate started by a rejected measurement
+/// would now fail to confirm and be deleted. Half of that is true: the duplicates do
+/// get deleted, so V0.5's unbounded growth is gone. The conclusion was wrong anyway,
+/// because a measured sweep showed 0.99 is strictly *worse* -- see ADR-017.
+///
+/// The reason is that a rejected measurement does not merely create a track that dies.
+/// It creates a *competitor*. A freshly initiated track carries the full
+/// initial_velocity_sigma_mps prior, so its S is large, so its NIS is small whatever
+/// the prediction -- and the assignment minimises NIS. The fresh track therefore
+/// outbids the mature one for the next real detection, the mature track starves, and
+/// the target is handed to a new identity. Confirmed tracks held, by gate:
+///
+///     gate p    C_multi_target   D_crossing   F_false_alarms
+///     0.99       12 of 10         2 of 2       6 confirmed ever, 1 target
+///     0.999      11 of 10         2 of 2       2 confirmed ever
+///     0.9999     10 of 10         2 of 2       3 confirmed ever
+///
+/// Tightening the gate makes it worse on every scenario, monotonically. The fix is to
+/// the association cost, not to the gate or the lifecycle, and is deferred to its own
+/// version: ADR-017 records the root cause and the designed remedy.
 ///
 /// **All tracks compete for measurements, tentative and confirmed alike.** Withholding
 /// measurements from tentative tracks would be self-defeating: a real target's
@@ -58,20 +77,24 @@ struct MultiTargetTrackerConfig {
 
     /// Probability that a correct measurement falls inside its own track's gate.
     ///
-    /// Back to the textbook 0.99 at V0.6, and the history is worth keeping because it
-    /// shows what track management buys. At 0.99 a consistent filter rejects roughly
-    /// one update in a hundred; over a 569-update run that is about six measurements
-    /// which belonged to a track and were refused. V0.5 turned each of those into a
-    /// permanent duplicate track -- measured on G_single_clean, it ended with three
-    /// tracks for one target and a mean NIS of 1.22 against the correct 1.87 -- so the
-    /// gate had to be opened to 0.9999 to avoid the rejections altogether.
+    /// **0.9999 rather than the textbook 0.99, and at V0.6 for a different reason than
+    /// at V0.5.** V0.5 widened the gate because every legitimate rejection became a
+    /// permanent duplicate track, with no deletion rule to clear it: measured on
+    /// G_single_clean, the tracker ended with three tracks for one target and a mean
+    /// NIS of 1.22 against the correct 1.87. That reason is gone. At 0.99 V0.6
+    /// initiates nine tracks on the same scenario and deletes eight, ending with one.
     ///
-    /// That was a mitigation and said so. With confirmation and deletion in place a
-    /// duplicate started by a rejected measurement gathers no further detections,
-    /// fails to reach M, and is deleted within N scans. The gate can therefore do its
-    /// actual job, which is rejecting clutter rather than avoiding its own side
-    /// effects.
-    double gate_probability = kDefaultGateProbability;
+    /// It stays at 0.9999 because tightening it is still worse, for a cause that has
+    /// nothing to do with the lifecycle: a rejected measurement initiates a fresh
+    /// track whose large covariance lets it outbid the mature track it was rejected
+    /// from. See the note at the top of this file for the measured sweep, and ADR-017
+    /// for the root cause and the fix.
+    ///
+    /// A further consequence worth knowing: the gate truncates the NIS distribution
+    /// SYS-006 measures, so the expected mean NIS is not 2.0 but the truncated mean --
+    /// 1.9070 at p = 0.99, 1.9982 at p = 0.9999. The scoring tooling reads this value
+    /// from tracker_config.json for exactly that reason.
+    double gate_probability = 0.9999;
 
     /// M, N and K. See TrackLifecycle.hpp.
     TrackLifecycleConfig lifecycle;

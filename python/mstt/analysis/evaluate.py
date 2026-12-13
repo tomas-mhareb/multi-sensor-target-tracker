@@ -29,13 +29,24 @@ from mstt.analysis.metrics import DEFAULT_SETTLING_S, RunMetrics, evaluate_run
 def format_report(metrics: RunMetrics) -> str:
     lines = [
         f"scenario        : {metrics.scenario_name}",
-        f"estimates       : {metrics.estimate_count} "
-        f"({metrics.update_count} updates, {metrics.track_count} track)",
+        f"gate / M-N-K    : p = {metrics.tracker_config.gate_probability:g}, "
+        f"{metrics.tracker_config.lifecycle_summary}, "
+        f"q = {metrics.tracker_config.process_noise_intensity_mps3:g} m^2/s^3",
+        f"estimates       : {metrics.estimate_count} ({metrics.update_count} updates)",
+        "",
+        "tracks (SYS-008)",
+        f"  initiated     : {metrics.initiated_track_count}",
+        f"  confirmed     : {metrics.confirmed_track_count}",
+        f"  scored        : {metrics.track_count} assigned to a target, "
+        f"{metrics.unassigned_confirmed_tracks} confirmed with none left",
+        f"  coverage      : {metrics.scored_scan_fraction:.2%} of the run's scans have "
+        "an estimate from a scored track",
         "",
         "accuracy (SYS-005)",
         f"  measurements  : position RMSE {metrics.baseline.position_rmse_m:.4f} m, "
         f"max {metrics.baseline.position_max_error_m:.4f} m "
-        f"({metrics.baseline.samples} unfiltered)",
+        f"({metrics.baseline.samples} unfiltered from a target, "
+        f"{metrics.baseline.false_alarms_skipped} false alarms skipped)",
         f"  whole run     : position RMSE {metrics.whole_run.position_rmse_m:.4f} m, "
         f"velocity RMSE {metrics.whole_run.velocity_rmse_mps:.4f} m/s "
         f"({metrics.whole_run.samples} samples)",
@@ -50,7 +61,7 @@ def format_report(metrics: RunMetrics) -> str:
         "",
         "consistency (SYS-006)",
         f"  mean NIS      : {metrics.consistency.mean_nis:.4f} "
-        f"(expected {metrics.consistency.expected_mean_nis:.1f}, "
+        f"(expected {metrics.consistency.expected_mean_nis:.4f}, "
         f"s.e. {metrics.consistency.mean_nis_standard_error:.4f}, "
         f"{metrics.consistency.mean_nis_deviation_se:+.2f} s.e.)",
         f"  inside {metrics.consistency.confidence:.0%}   : "

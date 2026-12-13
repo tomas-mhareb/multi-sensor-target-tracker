@@ -67,4 +67,9 @@ mstt_enable_sanitizers(mstt_io)
 target_sources(mstt_tracking PRIVATE tracking/Association.cpp)
 target_sources(mstt_tracking PRIVATE tracking/TrackLifecycle.cpp)
 target_sources(mstt_tracking PRIVATE tracking/MultiTargetTracker.cpp)
+# io/TrackerConfigWriter.cpp builds with mstt_tracking rather than mstt_io: it
+# serializes a MultiTargetTrackerConfig, so placing it in mstt_io would make io
+# depend on tracking, which already depends on io.
+target_sources(mstt_tracking PRIVATE io/TrackerConfigWriter.cpp)
+target_link_libraries(mstt_tracking PRIVATE nlohmann_json::nlohmann_json)
 target_link_libraries(mstt_tracking PUBLIC mstt::io mstt::logging mstt::sensors)
