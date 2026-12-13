@@ -51,7 +51,7 @@ considered satisfied, regardless of whether the code appears to work.
 | **SYS-008** | The track manager shall confirm a track after M detections within N scans, and delete a track after K consecutive missed detections, where M, N, and K are configurable. | Test | 0.6 | Met |
 | **SYS-009** | The system shall emit structured log records containing timestamp, component, severity, and optional track identifier, filtered by a configurable severity threshold. | Inspection | 0.6 | Met |
 | **SYS-011** | The system shall fuse measurements from at least two sensor types having different measurement models into a common track state. | Test | 0.9 | Open |
-| **SYS-012** | The system shall report position RMSE, velocity RMSE, track continuity, and false-track count for each scenario run. | Test | 0.8 | Open |
+| **SYS-012** | The system shall report position RMSE, velocity RMSE, track continuity, and false-track count for each scenario run. | Test | 0.8 | Met |
 
 ### Note on SYS-006 and SYS-014
 
@@ -155,7 +155,7 @@ empty cells are honest indications of unverified requirements, not oversights to
 | SYS-009 | `test_logging.cpp` (17 cases)<br>`run.log` from every scenario, schema in [`conventions.md`](conventions.md) section 6.5 | Pass — four named fields, `--log-level` threshold, byte-identical across reruns |
 | SYS-010 | `.github/workflows/ci.yml`, run 49099974590 on `develop` | Pass — 546 Python and 183 C++ cases on ubuntu-26.04, plus all seven scenarios end to end. See below. |
 | SYS-011 | — | — |
-| SYS-012 | `assign_tracks_to_targets` solves truth-to-track globally (V0.5) and now admits unequal counts; `evaluate_run` reports confirmed, scored and unassigned track counts and scan coverage (V0.6) | Partial — position and velocity RMSE are reported for every scenario; **track continuity and false-track count are still not computed**, and the counts V0.6 adds are not substitutes for them (see below) |
+| SYS-012 | `test_continuity.py` (20 tests)<br>`test_metrics.py` continuity in `evaluate_run` (4 tests)<br>`metrics.json` asserted for all seven scenarios in CI's end-to-end loop | Pass — position RMSE, velocity RMSE, track continuity and false-track count reported for every run; see below |
 | SYS-013 | `test_manoeuvre.py` (33 tests)<br>`test_scenario.py` manoeuvre schema and scenario H (18 tests) | Pass |
 | SYS-014 | `test_metrics.py` estimation consistency (14 tests)<br>`test_kalman.py` NEES and chi-squared intervals (13 tests)<br>`mstt.analysis.evaluate --require-sys-014` | **Fail** — measured and recorded; see [`test-results.md`](test-results.md) |
 
@@ -202,29 +202,28 @@ property of determinism across platforms and compilers, which had never been tes
 **What it still does not verify.** Timing. The runner is shared and unpinned, so
 SYS-007's margin remains a DEV-1 measurement only.
 
-### Note on SYS-012 — what V0.6 adds, and what it is not
+### Note on SYS-012 — met at V0.8, from measurement provenance
 
-V0.6 makes the two missing numbers *measurable* without computing either of them, and
-the distinction matters because the new counts look like answers and are not.
+Every scored run now reports, per target, **coverage**, **identity switches** and
+**continuity**, and per confirmed track whether it was **false** or **redundant**
+([ADR-019](design-decisions.md)). Which target a track was following is read from the
+measurements it consumed, joined to the simulator's evaluation key -- exact, with no
+distance threshold, and for that reason simulation-only.
 
-`evaluate_run` now reports, per scenario: tracks initiated, tracks confirmed, tracks
-scored against a target, confirmed tracks the assignment had no target left for, and
-the fraction of the run's scans a scored track covers. On `F_false_alarms` that is
-2371 / 3 / 1 / 2 / 99.50%.
+At the shipped gate, across all seven scenarios: **no false tracks** -- F's one false
+track at 0.9999 disappears at 0.999 ([ADR-020](design-decisions.md)); one redundant
+track, a brief duplicate on `F_false_alarms`; worst continuity from 0.9896
+(`D_crossing`) to 0.9965.
 
-**The two unassigned confirmed tracks are not a false-track count.** Checked against
-`measurement_truth.csv`, one of them consumed three clutter returns and is genuinely
-false; the other consumed four measurements of which three were the real target, and
-is a brief duplicate. Telling those apart needs the evaluation key, and distinguishing
-a duplicate from a handover needs the track's history. Both are SYS-012 at V0.8.
+**Two readings this replaces.** V0.6's "confirmed tracks with no target left" was never
+a false-track count: on `F_false_alarms` its two tracks were one false and one
+duplicate, which only provenance can tell apart. And V0.5's description of the
+crossing -- identity flickering "only inside the 0.4 s window" under 7.2 m -- came from
+distance; provenance measures four single-detection exchanges over 1.4 s at 1.4 to
+11.3 m, each target ending on the identity it started with.
 
-Track continuity in particular is unmeasured and is known to be imperfect.
-[ADR-017](design-decisions.md) root-caused the main defect -- a freshly initiated track
-outbidding a mature one and taking its target under a new identity -- and
-[ADR-018](design-decisions.md) fixed it at V0.7: on `F_false_alarms` at gate 0.99 the
-target was held by three identities in turn and is now held by one for the whole run,
-and across forty synthetic clutter fields handovers fell from 13 to 1. **The one that
-remains is not an association defect**: a tentative track seeded on the target by a
-rejected detection can win the next detection on genuine geometry, because no cost
-prices how unlikely a one-scan-old track is to exist. These counts come from a unit
-test and from run logs; the continuity metric itself is still SYS-012 at V0.8.
+**The remaining weakness is named, not hidden.** A rejected target detection seeds a
+tentative track on the target that can win the next detection on genuine geometry,
+because nothing prices how unlikely a one-scan-old track is to exist. It is why the
+gate stops at 0.999: at 0.99, over forty clutter fields, identity switches rise from 2
+to 52.
