@@ -195,19 +195,22 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 
 ## Testing
 
-656 tests: 525 Python, 131 C++. Every figure in this README was measured on DEV-1
-(macOS, Intel i7-8559U); platform definitions are in
-[`docs/test-results.md`](docs/test-results.md).
+729 tests: 546 Python, 183 C++, passing on both macOS and Ubuntu. Timing figures in
+this README were measured on DEV-1 (macOS, Intel i7-8559U) and only there — the CI
+runner is shared and unpinned, so it is not a valid platform for timing claims.
+Platform definitions are in [`docs/test-results.md`](docs/test-results.md).
 
-> **CI is not currently running.** No GitHub Actions job has run since 2026-09-15.
-> The workflow itself is fine — it loads and both jobs are created — but GitHub
-> refuses to assign a runner, reporting:
+> **CI runs again, and the first Linux build failed.** The billing block that had
+> stopped every job since 2026-09-15 is cleared. The first run to reach a compiler
+> rejected the test suite: GCC's `-Wdangling-reference` fired on three lines that
+> Clang accepts, and `-Werror` made it fatal. Fixed in
+> [#19](https://github.com/tomas-mhareb/multi-sensor-target-tracker/pull/19).
 >
-> > The job was not started because your account is locked due to a billing issue.
->
-> That is an account-level block and no change to this repository can clear it. Until
-> it is resolved **the Ubuntu results are unverified**, and only the DEV-1 figures
-> stand.
+> **Ubuntu now reproduces the macOS results exactly.** All seven trackable scenarios
+> agree digit for digit on position RMSE, velocity RMSE, mean NIS and every track
+> count — `G_single_clean` 1.8072 m and NIS 1.8723 on both, `F_false_alarms` 2371
+> tracks initiated and 3 confirmed on both. That is the cross-platform half of SYS-003
+> that had never been tested.
 
 The cross-language contract is verified in both directions ([ADR-008](docs/design-decisions.md)):
 committed golden vectors pin the Python reference, and the C++ engine is asserted

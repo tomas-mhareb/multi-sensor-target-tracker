@@ -129,7 +129,7 @@ reported as a result.
 | **SYS-006** | The tracker's filter shall pass a normalized innovation squared (NIS) consistency check, with at least 90% of samples falling inside the 95% chi-squared confidence bound. | Analysis | 0.3 | Met |
 | **SYS-014** | The tracker's estimation error shall be consistent with its reported covariance: the time-averaged normalized estimation error squared (NEES) shall fall inside the 95% interval about the state dimension, in every flight phase separately. | Analysis | 0.4 | **Open** |
 | **SYS-007** | The tracker shall complete one update cycle for 10 simultaneous targets within 10 ms on the reference platform. | Test | 0.5 | Met |
-| **SYS-010** | The build pipeline shall compile the project and execute all unit tests on Ubuntu for every push and pull request. | Demonstration | 0.1 | **Blocked** |
+| **SYS-010** | The build pipeline shall compile the project and execute all unit tests on Ubuntu for every push and pull request. | Demonstration | 0.1 | Met |
 
 ### Reference platform
 
@@ -153,30 +153,54 @@ empty cells are honest indications of unverified requirements, not oversights to
 | SYS-007 | `C_multi_target` end to end, 601 scans with 10 tracks held, timed around `process_scan` on DEV-1 | Pass — worst scan 298.6 us against a 10 ms budget, a 33x margin |
 | SYS-008 | `test_track_lifecycle.cpp` (20 cases, incl. exhaustive over all 4095 hit/miss sequences to twelve scans)<br>`test_multi_target_tracker.cpp` lifecycle block (15 cases)<br>`F_false_alarms` end to end: 2371 initiated, 2368 deleted, 3 confirmed | Pass — see [`test-results.md`](test-results.md) |
 | SYS-009 | `test_logging.cpp` (17 cases)<br>`run.log` from every scenario, schema in [`conventions.md`](conventions.md) section 6.5 | Pass — four named fields, `--log-level` threshold, byte-identical across reruns |
-| SYS-010 | `.github/workflows/ci.yml` | **Blocked — not currently met.** See below. |
+| SYS-010 | `.github/workflows/ci.yml`, run 49099974590 on `develop` | Pass — 546 Python and 183 C++ cases on ubuntu-26.04, plus all seven scenarios end to end. See below. |
 | SYS-011 | — | — |
 | SYS-012 | `assign_tracks_to_targets` solves truth-to-track globally (V0.5) and now admits unequal counts; `evaluate_run` reports confirmed, scored and unassigned track counts and scan coverage (V0.6) | Partial — position and velocity RMSE are reported for every scenario; **track continuity and false-track count are still not computed**, and the counts V0.6 adds are not substitutes for them (see below) |
 | SYS-013 | `test_manoeuvre.py` (33 tests)<br>`test_scenario.py` manoeuvre schema and scenario H (18 tests) | Pass |
 | SYS-014 | `test_metrics.py` estimation consistency (14 tests)<br>`test_kalman.py` NEES and chi-squared intervals (13 tests)<br>`mstt.analysis.evaluate --require-sys-014` | **Fail** — measured and recorded; see [`test-results.md`](test-results.md) |
 
-### Note on SYS-010 — the pipeline exists and does not run
+### Note on SYS-010 — blocked for three months, and what the first Linux build found
 
-**SYS-010 was marked Met and that was wrong.** The workflow is correct and the last
-green run was on 2026-09-15; every run since has been abandoned by GitHub within two
-seconds with the annotation *"The job was not started because your account is locked
-due to a billing issue."* No runner is allocated, so nothing compiles and nothing is
-tested on Ubuntu.
+**History, because the status has been wrong in both directions.** SYS-010 was marked
+Met from V0.1 on the strength of the workflow file existing, which confused *having a
+pipeline* with *the pipeline running*. V0.6 corrected that to **Blocked**: every job
+since 2026-09-15 had been abandoned by GitHub within two seconds with *"The job was not
+started because your account is locked due to a billing issue."*
 
-Recording it as Met because the file is present confuses *having a pipeline* with
-*the pipeline running*, which is exactly the distinction the requirement is about. It
-is marked **Blocked** instead: the obstacle is the account, not the code, and nothing
-in the repository can clear it.
+On 2026-12-13 the account block cleared and jobs began to be allocated runners again.
+**The first run to reach a compiler failed**, and the failure was in this repository
+rather than in the account:
 
-**The consequence is not cosmetic.** CON-002 requires the project to build and execute
-on Ubuntu Linux, and the C++ engine has still never been compiled or run there. Every
-figure in [`test-results.md`](test-results.md) was measured on DEV-1, a macOS host. The
-`-Werror` warning set is deliberately broad and has caught real defects four times, but
-a warning set is not a second platform.
+```
+test_association_golden_vectors.cpp:103:28: error: possibly dangling reference to a
+temporary [-Werror=dangling-reference]
+```
+
+Three lines, bound since V0.5, that bind `CsvTable::text`'s result to a named
+reference. The reference does not dangle — the table is a function-local static that
+outlives every caller — but GCC 13 cannot prove the returned reference aliases the row
+rather than the temporary `std::string` the `"case"` literal materialises, and Clang
+has no equivalent warning. **Three months of macOS-only builds hid a defect that the
+very first Ubuntu build caught in 54 seconds**, which is the argument for CON-002 made
+better than any note could make it.
+
+Fixed by returning by value; run 49099974590 on `develop` is green. SYS-010 is now
+**Met**, on the basis of a run rather than a file.
+
+**What the green run verifies.** 546 Python and 183 C++ cases on ubuntu-26.04 with
+GCC and Python 3.13.18, then all seven trackable scenarios simulated, tracked and
+scored end to end. **CON-002 is verified for the first time**: the engine builds and
+executes on Ubuntu Linux.
+
+**And the results agree exactly.** Position RMSE, velocity RMSE, mean NIS and every
+track count match the DEV-1 figures in [`test-results.md`](test-results.md) to the last
+recorded digit on all seven scenarios — `G_single_clean` 1.8072 m, 0.6692 m/s, NIS
+1.8723 at −1.51 s.e.; `F_false_alarms` 2371 initiated, 3 confirmed, 1 scored. SYS-003
+required determinism across reruns and that was verified at V0.6; this is the stronger
+property of determinism across platforms and compilers, which had never been tested.
+
+**What it still does not verify.** Timing. The runner is shared and unpinned, so
+SYS-007's margin remains a DEV-1 measurement only.
 
 ### Note on SYS-012 — what V0.6 adds, and what it is not
 

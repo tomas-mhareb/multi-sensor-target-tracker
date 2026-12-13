@@ -57,7 +57,7 @@ C++ grew by 52 (17 logging, 20 lifecycle, 15 lifecycle-in-the-tracker); Python b
 | SYS-003 | Test | **Pass** — `tracks.jsonl` and `run.log` byte-identical across reruns on `F_false_alarms`, which initiates 2371 tracks |
 | SYS-005 | Analysis | **Pass** on all seven trackable scenarios |
 | SYS-006 | Analysis | **Pass** on all seven, against the *gated* expectation (below) |
-| SYS-010 | Demonstration | **Blocked** — the account is billing-locked; no CI job has run since 2026-09-15, and the engine has still never been compiled on Linux |
+| SYS-010 | Demonstration | **Blocked at the time of V0.6** — the account was billing-locked and the engine had never been compiled on Linux. Cleared on 2026-12-13, after this version shipped; see the carried-issues note below |
 | SYS-012 | Test | **Partial** — RMSE reported everywhere; continuity and false-track count still absent |
 | SYS-014 | Analysis | **Fail** — unchanged from V0.4 |
 
@@ -213,9 +213,14 @@ Recorded as [ADR-017](design-decisions.md) with the designed fix; the gate stays
 
 ### Known issues carried into V0.7
 
-- **SYS-010 is Blocked.** No CI job has run since 2026-09-15; the account is
-  billing-locked. CON-002 is consequently unverified — the engine has never been
-  compiled or executed on Linux, and every figure above is from a macOS host.
+- ~~**SYS-010 is Blocked.**~~ **Resolved on 2026-12-13, after V0.6 shipped.** The
+  billing block cleared, and the first Ubuntu build of the project failed: GCC's
+  `-Wdangling-reference` rejected three lines of the association golden-vector test
+  that Clang accepts. Fixed, and run 49099974590 on `develop` is green. **CON-002 is
+  verified** and every figure in the V0.6 table above now also holds on ubuntu-26.04 —
+  position RMSE, velocity RMSE, mean NIS and all track counts agree to the last
+  recorded digit on all seven scenarios. Timing is still DEV-1 only; the runner is
+  shared and unpinned. See [`requirements.md`](requirements.md).
 - **ADR-017's association defect is unfixed.** Track continuity is imperfect and
   unmeasured.
 - **SYS-014 still fails** through manoeuvres; an IMM is the remedy.
