@@ -74,8 +74,26 @@ public:
         return std::stod(found->second);
     }
 
-    [[nodiscard]] static const std::string& text(const std::map<std::string, std::string>& row,
-                                                 const std::string& column) {
+    /// Fetch one field as a string.
+    ///
+    /// **By value, deliberately, and please leave it that way.** The obvious signature
+    /// returns `const std::string&` to the map element, which is correct -- the table
+    /// is a function-local static that outlives every caller, so nothing can dangle --
+    /// and GCC 13's `-Wdangling-reference` rejects it anyway at any call site that
+    /// binds the result to a named reference. The heuristic sees a function returning
+    /// a reference and a temporary `std::string` materialised from the `"column"`
+    /// literal, and cannot prove the returned reference aliases `row` rather than that
+    /// temporary. Clang has no such warning, so the first Linux build of the project
+    /// failed on three lines that had compiled on macOS since V0.5.
+    ///
+    /// Returning by value removes the warning class rather than the three call sites,
+    /// which matters because new golden-vector cases keep arriving in those files. The
+    /// cost is a short-string copy in test code.
+    ///
+    /// @throws std::out_of_range if @p column is not present, which is what makes a
+    ///         renamed column a loud failure rather than an empty string.
+    [[nodiscard]] static std::string text(const std::map<std::string, std::string>& row,
+                                          const std::string& column) {
         const auto found = row.find(column);
         if (found == row.end()) {
             throw std::out_of_range("CSV fixture has no column named " + column);
