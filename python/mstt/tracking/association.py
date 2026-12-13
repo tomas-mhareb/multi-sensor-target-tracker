@@ -105,11 +105,19 @@ def gated_cost_matrix(
         afterwards.
 
     Note:
-        The sentinel is derived from the data, not hard-coded: it exceeds the largest
-        admissible cost by enough that no combination of admissible pairs can ever
-        total more than a single inadmissible one. A fixed constant such as 1e9 would
-        work until a scenario produced costs near it, and would then fail silently by
-        preferring a gated-out pair.
+        The sentinel is scaled by the matrix's size rather than fixed, and the margin
+        is load-bearing. It is tempting to argue that any value above the gate
+        suffices, since swapping a sentinel for an admissible pair reduces the total.
+        **That argument is wrong**: it compares one position at a time, where two
+        assignments differ in several at once.
+
+        A counterexample found by brute force, kept as the golden case
+        "sentinel_pressure": with a gate of 9.2103 and a sentinel of 10.21, the solver
+        abandons a track that has a perfectly admissible measurement at 8.13, because
+        dropping it buys two cheaper pairs elsewhere for a lower total. The track is
+        lost to arithmetic rather than to the gate. Scaled by the matrix size, no
+        combination of admissible pairs can outweigh a single inadmissible one, and
+        every track that *can* be paired *is*.
     """
     nis_values = np.asarray(nis_values, dtype=np.float64)
     if nis_values.ndim != 2:

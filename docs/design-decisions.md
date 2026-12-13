@@ -625,10 +625,20 @@ SYS-003 requires.
 **Consequence: inadmissible pairs are priced, not excluded.** The solver maintains
 dual potentials by adding and subtracting matrix entries, and two infinities meeting
 produce a NaN that propagates silently. Gated-out pairs therefore carry a large finite
-sentinel, derived from the matrix's own size so that one of them always outweighs every
-admissible pair combined. A pair the solver was forced into is discarded afterwards
-rather than trusted: the solver must assign every row it can, and being the least-bad
-option is not evidence.
+sentinel. A pair the solver was forced into is discarded afterwards rather than
+trusted: the solver must assign every row it can, and being the least-bad option is
+not evidence.
+
+**The sentinel's magnitude is load-bearing, and the obvious argument for a small one
+is wrong.** It is tempting to reason that any value above the gate suffices, because
+swapping a sentinel for an admissible pair always reduces the total. That compares one
+position at a time, while two assignments differ in several at once. Brute force over
+4000 random gated matrices found 111 where a sentinel of `gate + 1` and one scaled by
+the matrix size disagree. The smallest is kept as the golden case `sentinel_pressure`:
+with a gate of 9.2103 and a sentinel of 10.21, the solver **abandons a track that has
+an admissible measurement at 8.13**, because dropping it buys two cheaper pairs
+elsewhere. The track is lost to arithmetic rather than to the gate. Scaled by the
+matrix size, every track that can be paired is.
 
 **Verification.** The solver is checked against brute force -- every permutation, for
 matrices small enough to enumerate exhaustively. A second library would establish only
