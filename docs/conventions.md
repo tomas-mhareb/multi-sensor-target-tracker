@@ -248,7 +248,47 @@ while a track covariance spans roughly `1e-2` to `4e2 m^2` over a run, where 9
 decimals still keeps seven significant figures at the small end and 12 would record
 bits that differ between platforms.
 
-### 6.5 Run directory layout
+### 6.5 Structured log -- `run.log` (V0.6)
+
+One JSON object per line, carrying the four fields SYS-009 names plus the message.
+This is the only file that records *why* the tracker did something; the others record
+what it concluded.
+
+```json
+{"t_s": 15.3, "severity": "info", "component": "lifecycle", "track_id": 4,
+ "message": "confirmed on hit 3 of 5 scans"}
+```
+
+| Field | Meaning |
+|---|---|
+| `t_s` | **Simulation** time, never the wall clock -- see below |
+| `severity` | One of `trace`, `debug`, `info`, `warning`, `error` |
+| `component` | Which part of the engine spoke: `app`, `tracker`, `lifecycle` |
+| `track_id` | The track concerned. **Absent entirely** when a record concerns no track |
+| `message` | Free text. The only unstructured field |
+
+`track_id` is omitted rather than written as zero, so a consumer filtering by track
+never has to know that one value is a sentinel.
+
+**The timestamp is simulation time.** A wall clock would break SYS-003: the same
+scenario replayed from the same seed must produce byte-identical output, and a wall
+clock differs on every run. Simulation time is also the timestamp that lines up
+against `truth.csv` and `tracks.jsonl`, which is the comparison anyone reading the log
+wants to make. There is deliberately no option for a wall clock, because offering one
+would make the correct choice the default and the alternative quietly
+non-reproducible.
+
+Severities are ordered from most to least verbose, and the order *is* the filter: a
+record is emitted when its severity is at least the configured threshold
+(`--log-level`, default `info`). `debug` is per-scan and `trace` is per-measurement,
+so either as a default would write a log larger than the measurement stream it
+describes.
+
+Records rejected by the threshold are counted, not discarded silently. A log that is
+empty because nothing happened and one that is empty because the threshold hid
+everything are otherwise indistinguishable.
+
+### 6.6 Run directory layout
 
 Every scenario run writes to its own directory under `data/runs/`, which is
 git-ignored because it is a build product reproducible from config.

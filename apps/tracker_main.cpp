@@ -5,23 +5,27 @@
 /// added at V0.9 carries the identical schema, so nothing below the reader changes.
 ///
 /// Usage:
-///   tracker --run <run-dir> [--q <m^2/s^3>] [--velocity-sigma <m/s>] [--out <path>]
+///   tracker --run <run-dir> [--q <m^2/s^3>] [--velocity-sigma <m/s>] [--gate <p>]
+///           [--out <path>] [--log <path>] [--log-level <severity>]
 ///   tracker --version
 ///
 /// The run directory is read as a self-describing unit: measurements.jsonl for input
-/// and run_summary.json for sensor geometry. tracks.jsonl is written beside them.
+/// and run_summary.json for sensor geometry. tracks.jsonl and run.log are written
+/// beside them.
 
 #include "mstt/core/Frames.hpp"
 #include "mstt/core/Types.hpp"
 #include "mstt/io/MeasurementReader.hpp"
 #include "mstt/io/RunSummary.hpp"
 #include "mstt/io/TrackWriter.hpp"
+#include "mstt/logging/Logger.hpp"
 #include "mstt/tracking/MultiTargetTracker.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <exception>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
@@ -42,15 +46,25 @@ void print_version() {
 void print_usage(std::ostream& stream) {
     stream << "Usage:\n"
            << "  tracker --run <run-dir> [--q <m^2/s^3>] [--velocity-sigma <m/s>] "
-              "[--out <path>]\n"
+              "[--gate <p>]\n"
+           << "          [--out <path>] [--log <path>] [--log-level <severity>]\n"
            << "  tracker --version\n\n"
            << "Reads <run-dir>/measurements.jsonl and <run-dir>/run_summary.json, and\n"
-           << "writes <run-dir>/tracks.jsonl unless --out names another path.\n";
+           << "writes <run-dir>/tracks.jsonl unless --out names another path.\n\n"
+           << "Structured log records go to <run-dir>/run.log unless --log names another\n"
+           << "path. --log-level is one of trace, debug, info, warning, error; it\n"
+           << "defaults to info. Timestamps in the log are simulation time, never the\n"
+           << "wall clock, so a run's log reproduces byte for byte (SYS-003).\n";
 }
 
 struct Options {
     std::string run_dir;
     std::string out_path;
+    std::string log_path;
+    /// Info by default: lifecycle events but not per-scan or per-measurement detail.
+    /// Debug and trace are proportional to the scan and measurement counts, so making
+    /// either the default would write a log larger than the measurement stream.
+    mstt::logging::Severity log_level = mstt::logging::Severity::Info;
     mstt::tracking::MultiTargetTrackerConfig tracker;
 };
 
@@ -91,6 +105,10 @@ Options parse_arguments(int argc, char** argv) {
             options.run_dir = require_value("--run");
         } else if (flag == "--out") {
             options.out_path = require_value("--out");
+        } else if (flag == "--log") {
+            options.log_path = require_value("--log");
+        } else if (flag == "--log-level") {
+            options.log_level = mstt::logging::severity_from_string(require_value("--log-level"));
         } else if (flag == "--q") {
             options.tracker.process_noise_intensity_mps3 = parse_number(flag, require_value("--q"));
         } else if (flag == "--gate") {
@@ -109,6 +127,9 @@ Options parse_arguments(int argc, char** argv) {
     if (options.out_path.empty()) {
         options.out_path = options.run_dir + "/tracks.jsonl";
     }
+    if (options.log_path.empty()) {
+        options.log_path = options.run_dir + "/run.log";
+    }
     return options;
 }
 
@@ -121,6 +142,25 @@ int run(const Options& options) {
     mstt::io::MeasurementReader reader(measurements_path);
     mstt::io::TrackWriter writer(options.out_path);
 
+    // Opened before any work so that a failure to create the log is reported before a
+    // run begins rather than after it has already produced tracks nobody can explain.
+    std::ofstream log_file(options.log_path);
+    if (!log_file) {
+        throw std::runtime_error("cannot create log at " + options.log_path);
+    }
+    mstt::logging::Logger logger(log_file, options.log_level);
+
+    // t_s = 0 for the run's own records: the first scan's timestamp is not known until
+    // it has been read, and the run does begin at simulation time zero by the
+    // convention of section 4. Configuration is recorded because a log that cannot say
+    // what the tracker was tuned to cannot explain what it did.
+    logger.log(0.0, mstt::logging::Severity::Info, "app",
+               "run started: " + options.run_dir +
+                   ", q=" + std::to_string(options.tracker.process_noise_intensity_mps3) +
+                   " m^2/s^3, gate p=" + std::to_string(options.tracker.gate_probability) +
+                   ", velocity sigma=" +
+                   std::to_string(options.tracker.initial_velocity_sigma_mps) + " m/s");
+
     // Wall-clock timing of the update cycle only: reading, parsing and writing are
     // excluded, because a socket transport at V0.9 replaces them and SYS-007 is about
     // the filter's cycle. Simulation time and wall-clock time stay strictly separate
@@ -128,6 +168,7 @@ int run(const Options& options) {
     std::vector<double> cycle_us;
     double nis_total = 0.0;
     long long nis_samples = 0;
+    double last_scan_t_s = 0.0;
 
     // The unit of work is a scan, not a measurement: association is a decision about
     // a set of measurements taken together. A scan is accumulated from the stream and
@@ -138,6 +179,7 @@ int run(const Options& options) {
         if (scan.empty()) {
             return;
         }
+        last_scan_t_s = scan.front().t_s;
         const auto started = std::chrono::steady_clock::now();
         const std::vector<mstt::io::TrackRecord> records = tracker.process_scan(scan);
         const auto finished = std::chrono::steady_clock::now();
@@ -168,9 +210,17 @@ int run(const Options& options) {
     dispatch();
 
     if (cycle_us.empty()) {
+        logger.log(0.0, mstt::logging::Severity::Error, "app",
+                   "no measurements read from " + measurements_path);
         std::cerr << "no measurements read from " << measurements_path << "\n";
         return 1;
     }
+
+    logger.log(last_scan_t_s, mstt::logging::Severity::Info, "app",
+               "run finished: " + std::to_string(reader.count()) + " measurements over " +
+                   std::to_string(cycle_us.size()) + " scans, " +
+                   std::to_string(tracker.tracks_initiated()) + " tracks initiated, " +
+                   std::to_string(tracker.track_count()) + " held");
 
     std::sort(cycle_us.begin(), cycle_us.end());
     const double mean_us = std::accumulate(cycle_us.begin(), cycle_us.end(), 0.0) /
@@ -186,9 +236,17 @@ int run(const Options& options) {
               << tracker.tracks_initiated() << " initiated\n"
               << "cycle time        : mean " << std::setprecision(2) << mean_us << " us, median "
               << cycle_us[cycle_us.size() / 2] << " us, max " << cycle_us.back() << " us per scan\n"
-              << "written           : " << options.out_path << "\n";
+              << "written           : " << options.out_path << "\n"
+              << "log               : " << options.log_path << " ("
+              << mstt::logging::to_string(logger.threshold()) << " and above, " << logger.emitted()
+              << " emitted, " << logger.suppressed() << " suppressed)\n";
 
     if (tracker.measurements_unassociated() > static_cast<long long>(tracker.track_count())) {
+        logger.log(last_scan_t_s, mstt::logging::Severity::Warning, "app",
+                   std::to_string(tracker.measurements_unassociated()) +
+                       " measurements associated with no existing track, against " +
+                       std::to_string(tracker.track_count()) +
+                       " tracks held; accuracy figures for this run are not valid");
         // Loud, and on stderr, because the resulting tracks are not a valid
         // measurement of filter performance and a quiet note would read as success.
         //

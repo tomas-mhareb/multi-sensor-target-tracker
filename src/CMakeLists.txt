@@ -11,6 +11,21 @@ target_link_libraries(mstt_core PUBLIC Eigen3::Eigen)
 mstt_set_target_warnings(mstt_core)
 mstt_enable_sanitizers(mstt_core)
 
+# Deliberately depends on nothing of the engine's. A logger that needed mstt::core
+# could not be used by core, and the dependency would have to be inverted the first
+# time something low-level wanted to say anything.
+add_library(mstt_logging
+    logging/Logger.cpp)
+add_library(mstt::logging ALIAS mstt_logging)
+
+target_include_directories(mstt_logging PUBLIC ${PROJECT_SOURCE_DIR}/include)
+# PRIVATE for the same reason as mstt_io: the JSON library appears in no public header
+# here, so the log format can change without recompiling every consumer.
+target_link_libraries(mstt_logging PRIVATE nlohmann_json::nlohmann_json)
+
+mstt_set_target_warnings(mstt_logging)
+mstt_enable_sanitizers(mstt_logging)
+
 add_library(mstt_tracking
     tracking/KalmanFilter.cpp
     tracking/MotionModel.cpp)
