@@ -47,7 +47,8 @@ cycle is driven by individual measurement timestamps.
 development happens on macOS; CON-002 requires Ubuntu.
 
 **Decision.** CI runs from V0.1 and grows with the project: pytest and a linter at
-V0.1, a C++ build and ctest at V0.3, sanitizers and static analysis at V0.8.
+V0.1, a C++ build and ctest at V0.3, sanitizers and static analysis at V0.8 --
+delivered at V0.8.1, after SYS-012 took V0.8 ([ADR-021](#adr-021--sanitizers-clang-tidy-and-a-docker-image-each-proven-to-fire)).
 
 **Reasoning.** Two costs compound if CI is deferred. Platform divergence between the
 macOS development machine and the Ubuntu target accumulates silently across eight
@@ -197,7 +198,7 @@ is 3.4.x.
 **Decision.** Fetch Eigen 3.4.0 and GoogleTest v1.18.0 by pinned git tag, shallow
 cloned, marked `SYSTEM`.
 
-**Reasoning.** The Mac, the CI runner, and the V0.8 Docker image then compile
+**Reasoning.** The Mac, the CI runner, and the Docker image (V0.8.1) then compile
 identical dependency sources, so a failure on one is reproducible on the others.
 Eigen 3.4.0 rather than 5.x because it is what every apt package, reference, and
 tutorial uses, which makes the project's build match what a reviewer expects.
@@ -1028,3 +1029,84 @@ truncated expectation of 1.9862. `G`, `H`, `D`, `B` and `E` keep identical RMSE 
 mean NIS. `C_multi_target` pays the measured cost: 13 tracks initiated instead of 10,
 position RMSE 2.1906 m instead of 2.1830 m, continuity 0.9948 instead of 0.9964. Cycle
 time is unaffected.
+
+---
+
+## ADR-021 — Sanitizers, clang-tidy, and a Docker image, each proven to fire
+
+**Status:** Accepted · V0.8.1. Delivers ADR-002's V0.8 tooling and ADR-007's image.
+
+**Context.** ADR-002 promised sanitizers and static analysis at V0.8, and ADR-007 a
+Docker image. V0.8 was spent on SYS-012. The pieces were partly present but inert:
+`MSTT_ENABLE_SANITIZERS` existed in CMake and nothing had ever built with it, and
+`.clang-tidy` had existed since V0.3 with warnings allowed and nothing running it.
+
+**Principle.** A clean result from a checker means something only if the checker has
+been seen to fail. Each tool below was shown a planted defect before its clean result
+was believed.
+
+**Sanitizers.** The C++ CI job becomes a two-variant matrix. The sanitizer variant is
+a Debug build with `-fsanitize=address,undefined`, leak detection on, run through the
+same unit tests and the same seven scenarios as the release build (now one script,
+`scripts/end_to_end.sh`, shared with the image).
+
+| Evidence | Result |
+|---|---|
+| Planted heap overflow, planted signed overflow (DEV-1, Apple Clang) | Both caught, at the planted line |
+| Planted leak (CI, GCC 15.2.0, throwaway branch, deleted) | LeakSanitizer: 400 bytes, that test failed, the other 205 passed |
+| 205 unit tests and seven scenarios, DEV-1 and CI | No reports |
+| Sanitized Debug output against release output, all seven scenarios | `tracks.jsonl` and `run.log` byte-identical |
+
+The first heap-overflow probe was *not* caught, and why matters: it read through
+`EXPECT_EQ(p[i], 0)`, which takes its argument by reference, so the out-of-bounds read
+happened inside GoogleTest, which is built without the flags. Only code compiled with
+the flags is instrumented -- ours and the header-only Eigen. Leak detection exists only
+in CI: Apple's AddressSanitizer has none.
+
+**Static analysis.** clang-tidy, pinned to 21.1.1 through its PyPI wheel so CI and a
+developer run the same checks; any finding fails.
+
+| Option | Assessment |
+|---|---|
+| Enable checks one at a time, as the V0.3 file did | Rejected -- a check never enabled is never evaluated, and a new clang-tidy's checks are off by default |
+| Enable every family, remove checks with a reason each | **Accepted** |
+| cppcheck as well | Rejected for now -- a second analyser doubles the suppression work for findings clang-tidy's analyser already covers |
+
+With every family on, V0.8.0 produced 703 distinct findings. **None was a defect in
+`src/` or `apps/`.** The removed checks are the ones that made up that noise; each
+removal is justified in `.clang-tidy`. Twenty findings were true and are fixed, all
+minor: unused using-declarations, floating-point loop counters in two sweep tests, a C
+array, int products widened to `long long`, a helper outside its anonymous namespace.
+Tracker output is byte-identical before and after. In tests, the checks GoogleTest's
+macros defeat are off -- chiefly `unchecked-optional-access`, which cannot see that
+`ASSERT_TRUE(x.has_value())` returns.
+
+The planted leak was also caught by clang-tidy's static analyser, independently of
+LeakSanitizer, and a planted floating-point loop counter fails the run.
+
+The first full run was worthless, and looked fine. Homebrew's clang-tidy could not find
+the macOS SDK, every file failed to parse on `<cmath>`, and it still printed specific,
+confident findings from the broken parse -- among them an "unused" `seed` parameter
+that is plainly used, and a "chained comparison" that is a template call. Acting on
+those would have meant editing correct code. The runbook now requires
+`-isysroot` on macOS and says to search for `file not found` before believing a
+finding that looks impossible.
+
+**Docker.** `docker/Dockerfile` is Ubuntu 26.04 -- the CI runner's release, so the same
+GCC -- and its default command runs both test suites and all seven scenarios. A CI job
+builds and runs it, because the development machine has no Docker and nothing else
+would notice it rot. Its first build passed everything, on Python 3.14, which nothing
+had run on before, and all 78 scored lines across the seven scenarios matched DEV-1's
+to the last digit. It is a test environment, not a deployment image. `.dockerignore`
+repeats `.gitignore`'s secret patterns, because the image is built from the working
+tree rather than from git and nothing else would keep a local key out of a layer.
+
+**Not done: dashboards.** Early build reports listed "V0.8 Docker and dashboards". The
+evaluator already writes a report and plots per run, and nothing has needed more. A
+dashboard would be scope with no requirement behind it, so it is dropped rather than
+deferred.
+
+**Consequences.** CI has four jobs and a fifth variant: Python, C++ release, C++
+sanitizers, clang-tidy, Docker. Any machine with Docker can now reproduce the CI GCC
+build; DEV-1 still cannot, having no Docker. The tracker's behaviour is unchanged.
+

@@ -59,17 +59,80 @@ cmake -B build -G Ninja -DMSTT_WARNINGS_AS_ERRORS=ON && cmake --build build
 Use that before committing C++ changes. The default local build leaves warnings as
 warnings so it stays possible to compile mid-way through writing something.
 
+### Sanitizer build (V0.8.1)
+
+AddressSanitizer and UndefinedBehaviorSanitizer, in a separate build directory so
+the release build's figures are never measured on instrumented code:
+
+```bash
+cmake -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMSTT_ENABLE_SANITIZERS=ON -DMSTT_WARNINGS_AS_ERRORS=ON && cmake --build build-asan
+```
+
+```bash
+ctest --test-dir build-asan --output-on-failure
+```
+
+Any report aborts the test that triggered it. Run the scenarios through
+`build-asan/apps/tracker` the same way as the release tracker (`scripts/end_to_end.sh
+build-asan`). Its cycle time is 100 to 500 times the release build's, so never quote
+a timing from it. Two limits:
+
+- **No leak detection on macOS.** Apple's AddressSanitizer has none; leaks are only
+  checked by CI's sanitizer job on Linux.
+- **Only our code is instrumented.** GoogleTest is built without the flags, so a bad
+  read inside an `EXPECT_EQ(p[i], ...)` happens in GoogleTest's code, by reference,
+  and is not caught. Read into a local first if a test is meant to probe memory.
+
+### Static analysis (V0.8.1)
+
+clang-tidy, pinned to 21.1.1 because a different version runs different checks. The
+configuration, and why each excluded check is off, is in `.clang-tidy`. Any finding
+fails.
+
+```bash
+.venv/bin/pip install clang-tidy==21.1.1
+```
+
+```bash
+git ls-files 'src/*.cpp' 'apps/*.cpp' 'tests/*.cpp' | xargs -P 8 -n 1 .venv/bin/clang-tidy -p build --quiet --extra-arg=-isysroot$(xcrun --show-sdk-path)
+```
+
+Between three and a half and eight and a half minutes on DEV-1, depending on what else
+the machine is doing. **The `-isysroot` argument is required on
+macOS** and must be dropped on Linux. Without it clang-tidy cannot find `<cmath>`,
+every file fails to parse, and it still prints warnings from the broken parse --
+confident, specific, and wrong. V0.8.1's first run reported an unused `seed`
+parameter that was plainly used. If a finding looks impossible, search the output
+for `file not found` before believing it.
+
+### GCC in Docker (V0.8.1)
+
+`docker/Dockerfile` is the CI runner's Ubuntu release with GCC, and its default
+command runs everything CI runs. On any machine with Docker:
+
+```bash
+docker build -f docker/Dockerfile -t mstt .
+```
+
+```bash
+docker run --rm mstt
+```
+
+It is a test environment, not a deployment image. `.dockerignore` keeps local build
+directories, virtual environments, run output, and every secret pattern from
+`.gitignore` out of it: the image is built from the working tree, not from git.
+
 ---
 
 ## 2. Run the tests
 
-Python — 314 tests, about 6 seconds:
+Python — 696 tests, about 7 seconds:
 
 ```bash
 .venv/bin/python -m pytest python/tests -q
 ```
 
-C++ — 86 tests, about 0.8 seconds:
+C++ — 205 tests, about 3 seconds:
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -359,9 +422,11 @@ git show v<X.Y.Z>:CMakeLists.txt | grep VERSION && git show v<X.Y.Z>:python/pypr
 
 ### Current status
 
-**Running and green since 2026-12-13.** Both jobs pass on `main` and `develop`:
-546 Python cases, then 183 C++ cases plus all seven trackable scenarios end to end,
-on ubuntu-26.04.
+**Running and green since 2026-12-13.** At V0.8.1, five jobs pass on ubuntu-26.04:
+696 Python cases; 205 C++ cases plus all seven trackable scenarios end to end, once
+as a release build and once under the sanitizers; clang-tidy with no findings; and
+the Docker image running all of it again. The table at the end of this section lists
+what each job runs.
 
 Three faults preceded that, in sequence, and the third is the instructive one:
 
@@ -391,8 +456,9 @@ nothing further should be needed.
 ### Reproducing a GCC-only failure
 
 There is no GCC and no Docker on DEV-1, and `g++` there is Apple Clang under another
-name — so a warning of this class cannot currently be reproduced locally, and the
-runner is the only GCC oracle available. Push the branch and read the job:
+name. Since V0.8.1 any machine with Docker can reproduce the runner's GCC build with
+`docker/Dockerfile` (section 1). On DEV-1 the runner is still the only GCC available:
+push the branch, trigger the workflow on it (below), and read the job:
 
 ```bash
 gh run list --limit 3 && gh run view <run-id> --log-failed | grep -E "error:"
@@ -434,7 +500,10 @@ gh run watch
 | Job | Steps |
 |---|---|
 | **Python lint and unit tests** | `ruff check`, `ruff format --check`, `pytest`, simulator smoke test |
-| **C++ build and unit tests** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then the full pipeline over both `G_single_clean` and `H_manoeuvring` |
+| **C++ build and unit tests (release)** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then `scripts/end_to_end.sh`: all seven trackable scenarios simulated, tracked, and scored |
+| **C++ build and unit tests (sanitizers)** | The same steps on a Debug build with ASan, UBSan, and leak detection (V0.8.1) |
+| **C++ static analysis (clang-tidy)** | clang-tidy 21.1.1 over every C++ source; any finding fails (V0.8.1) |
+| **Docker image builds and passes** | Builds `docker/Dockerfile` and runs its default command: both test suites and all seven scenarios (V0.8.1) |
 
 The scorer exits non-zero when SYS-006 fails, so a filter that becomes dishonest about
 its own uncertainty fails the build.

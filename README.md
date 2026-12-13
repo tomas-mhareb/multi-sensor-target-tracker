@@ -9,13 +9,16 @@ software-in-the-loop environments are actually built — the software under test
 program, the simulation environment is separate infrastructure. See
 [ADR-006](docs/design-decisions.md).
 
-> **Status: V0.8.** The simulator, radar model, and a linear Kalman filter work end to
+> **Status: V0.8.1.** The simulator, radar model, and a linear Kalman filter work end to
 > end, tuned against a manoeuvring target, track several targets at once with gated
 > global nearest-neighbour association, confirm and delete tracks, and keep a target's
 > identity when a fresh track would once have outbid a mature one. New at V0.8: every
 > run reports **track continuity and false-track count**, and on that evidence the
-> gate was tightened. The camera and sensor fusion are not implemented. Every
-> performance figure below was measured; nothing is projected.
+> gate was tightened. V0.8.1 changes no behaviour: CI now also runs every test and
+> scenario under AddressSanitizer and UndefinedBehaviorSanitizer, runs clang-tidy over
+> every C++ file, and builds a GCC Docker image that runs it all. The camera and sensor
+> fusion are not implemented. Every performance figure below was measured; nothing is
+> projected.
 
 ## Scope
 
@@ -255,14 +258,19 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 |---|---|
 | [`docs/conventions.md`](docs/conventions.md) | **Normative.** Frames, units, angles, time, identifiers, file schemas. If code and this document disagree, the code is wrong |
 | [`docs/requirements.md`](docs/requirements.md) | Numbered requirements with verification methods and a traceability matrix |
-| [`docs/design-decisions.md`](docs/design-decisions.md) | Fourteen ADRs: the options considered, the choice, and the reasoning |
+| [`docs/design-decisions.md`](docs/design-decisions.md) | Twenty-one ADRs: the options considered, the choice, and the reasoning |
 | [`docs/test-results.md`](docs/test-results.md) | Measured results only. An unmeasured value appears as a `Target` in the requirements, never as a result here |
 | [`docs/v0.3-build-report.md`](docs/v0.3-build-report.md) | How the Kalman filter was built, step by step, with the commit guide |
 | [`docs/v0.4-build-report.md`](docs/v0.4-build-report.md) | How the manoeuvring target and the tuning study were built, step by step |
 
 ## Testing
 
-901 tests: 696 Python, 205 C++, passing on both macOS and Ubuntu. Timing figures in
+901 tests: 696 Python, 205 C++, passing on both macOS and Ubuntu. On every pull
+request CI also runs the C++ tests and all seven scenarios under AddressSanitizer,
+UndefinedBehaviorSanitizer and LeakSanitizer, runs clang-tidy with any finding fatal,
+and builds and runs the Docker image ([ADR-021](docs/design-decisions.md)). The
+sanitizers and clang-tidy were each shown a planted defect before their clean results
+were believed. Timing figures in
 this README were measured on DEV-1 (macOS, Intel i7-8559U) and only there — the CI
 runner is shared and unpinned, so it is not a valid platform for timing claims.
 Platform definitions are in [`docs/test-results.md`](docs/test-results.md).
