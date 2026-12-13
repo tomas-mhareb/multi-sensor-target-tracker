@@ -2,7 +2,7 @@ name: CI
 
 # Runs on every push to an integration branch and on every pull request.
 # The pipeline grows with the project: Python lint and unit tests from V0.1, a C++
-# build and ctest from V0.3, sanitizers and static analysis at V0.8.
+# build and ctest from V0.3, sanitizers and static analysis at V0.8.1.
 # See docs/design-decisions.md ADR-002 for why CI exists this early.
 
 on:
@@ -61,8 +61,31 @@ jobs:
 
 
   cpp:
-    name: C++ build and unit tests
+    # Two builds of the same code, run through the same tests and the same seven
+    # scenarios. The release build is the one the figures in the docs come from.
+    # The sanitizer build (ADR-002, V0.8.1) instruments every load and store, so an
+    # out-of-bounds read, a use-after-free, a leak, or signed overflow aborts the job
+    # instead of producing a plausible number. Leaks are only checked here: macOS's
+    # AddressSanitizer has no leak detector, so this job is the only place they can
+    # be found.
+    name: C++ build and unit tests (${{ matrix.variant }})
     runs-on: ubuntu-latest
+    strategy:
+      # One variant failing says nothing about the other; report both.
+      fail-fast: false
+      matrix:
+        include:
+          - variant: release
+            cmake_args: ""
+          - variant: sanitizers
+            # Debug, so a report's stack trace names real lines rather than inlined
+            # fragments. Output is byte-identical to the release build on all seven
+            # scenarios (measured at V0.8.1), so the end-to-end checks still apply.
+            cmake_args: -DCMAKE_BUILD_TYPE=Debug -DMSTT_ENABLE_SANITIZERS=ON
+    env:
+      # Ignored by the release build, which links no sanitizer runtime.
+      ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1:strict_init_order=1
+      UBSAN_OPTIONS: print_stacktrace=1
 
     steps:
       - name: Check out repository
@@ -74,16 +97,18 @@ jobs:
       - name: Cache fetched dependencies
         # Eigen and GoogleTest are pinned by tag, so the cache only needs to change
         # when the declaration does. Keyed on that file's hash for exactly that reason.
+        # The variant is in the key because _deps also holds GoogleTest's compiled
+        # objects, and those differ between a Debug and a release build.
         uses: actions/cache@v5
         with:
           path: build/_deps
-          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('cmake/Dependencies.cmake') }}
+          key: ${{ runner.os }}-cmake-deps-${{ matrix.variant }}-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure
         # Warnings are errors in CI but not in a local developer build. A warning
         # should stop a change from merging without making it impossible to compile
         # while mid-way through writing something.
-        run: cmake -B build -G Ninja -DMSTT_WARNINGS_AS_ERRORS=ON
+        run: cmake -B build -G Ninja -DMSTT_WARNINGS_AS_ERRORS=ON ${{ matrix.cmake_args }}
 
       - name: Build
         run: cmake --build build
