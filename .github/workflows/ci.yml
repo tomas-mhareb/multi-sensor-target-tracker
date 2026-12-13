@@ -60,6 +60,43 @@ jobs:
           echo "measurements: $(wc -l < data/runs/B_single_noisy/measurements.jsonl)"
 
 
+  static-analysis:
+    # clang-tidy over every C++ source in the repository (ADR-002, V0.8.1). The
+    # checks and the reason each excluded one is off are in .clang-tidy; any finding
+    # fails the job. Pinned to the exact version the configuration was tuned on, so
+    # a new LLVM release adding a check cannot turn this red on a commit that
+    # changed nothing.
+    name: C++ static analysis (clang-tidy)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install clang-tidy 21.1.1
+        run: python3 -m pip install --user clang-tidy==21.1.1 && clang-tidy --version
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@v5
+        with:
+          path: build/_deps
+          key: ${{ runner.os }}-cmake-deps-analysis-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Configure
+        # Configuring is enough: clang-tidy needs compile_commands.json and the
+        # fetched headers, not a build.
+        run: cmake -B build -G Ninja
+
+      - name: clang-tidy
+        # xargs exits non-zero if any file has a finding, and -P runs files in
+        # parallel. The same command works locally (docs/runbook.md).
+        run: |
+          git ls-files 'src/*.cpp' 'apps/*.cpp' 'tests/*.cpp' \
+            | xargs -P "$(nproc)" -n 1 clang-tidy -p build --quiet
+
   cpp:
     # Two builds of the same code, run through the same tests and the same seven
     # scenarios. The release build is the one the figures in the docs come from.

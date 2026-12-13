@@ -1,0 +1,18 @@
+# Tests inherit the root configuration, minus checks GoogleTest's macros defeat.
+InheritParentConfig: true
+Checks: >
+  -bugprone-unchecked-optional-access,
+  -cppcoreguidelines-avoid-do-while,
+  -cppcoreguidelines-avoid-non-const-global-variables,
+  -cppcoreguidelines-owning-memory,
+  -cppcoreguidelines-special-member-functions
+
+# Why each removal:
+#   unchecked-optional-access   Every finding follows ASSERT_TRUE(x.has_value()),
+#                               which returns on failure. The analysis cannot see
+#                               through the macro, so the guard looks absent. The
+#                               check stays on for src/ and apps/.
+#   avoid-do-while              GoogleTest's own macros expand to do { } while (0).
+#   avoid-non-const-global-variables, owning-memory, special-member-functions
+#                               Each TEST() defines a global registration object
+#                               and a class that GoogleTest allocates with new.

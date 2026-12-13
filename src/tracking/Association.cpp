@@ -110,7 +110,7 @@ GatedCosts gated_cost_matrix(const Eigen::MatrixXd& nis_values, const double thr
         smallest = 0.0;
     }
 
-    const double smaller = static_cast<double>(std::min(rows, columns));
+    const auto smaller = static_cast<double>(std::min(rows, columns));
     // Same operations in the same order as the Python reference, so the two produce
     // the identical double rather than one within a tolerance of the other.
     const double span = std::max(largest - smallest, threshold);

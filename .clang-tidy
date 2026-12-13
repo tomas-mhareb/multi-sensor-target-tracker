@@ -4,28 +4,75 @@
 # is exception-unsafe, and API misuse the language permits but that is virtually
 # always a mistake.
 #
-# Enabled progressively rather than all at once. A check that produces hundreds of
-# warnings on day one gets suppressed and never looked at again.
+# Written at V0.3 and first run in CI at V0.8.1 (ADR-002), pinned to clang-tidy
+# 21.1.1. How to run it locally, including the macOS flag without which every file
+# fails to parse and the warnings printed are confident and wrong: docs/runbook.md.
+#
+# Whole families are enabled and individual checks removed, so a check added by a
+# future clang-tidy is on by default and has to be argued off. Every removal below
+# says why; a removal with no reason is a finding being ignored.
+#
+# The removals were chosen on evidence: with every family on, V0.8.0 produced 703
+# distinct findings and none was a defect in src/ or apps/. The removed checks are
+# the ones that made up that noise. A check that produces hundreds of warnings on
+# day one gets suppressed and never looked at again.
 ---
 Checks: >
   -*,
   bugprone-*,
-  cppcoreguidelines-init-variables,
-  cppcoreguidelines-pro-type-member-init,
+  cert-flp30-c,
   google-build-using-namespace,
+  clang-analyzer-*,
+  concurrency-*,
+  cppcoreguidelines-*,
   misc-*,
-  modernize-use-override,
-  modernize-use-nullptr,
-  modernize-use-using,
+  modernize-*,
   performance-*,
-  readability-braces-around-statements,
-  readability-identifier-naming,
+  portability-*,
+  readability-*,
   -bugprone-easily-swappable-parameters,
+  -cppcoreguidelines-avoid-magic-numbers,
+  -cppcoreguidelines-pro-bounds-pointer-arithmetic,
+  -misc-include-cleaner,
   -misc-non-private-member-variables-in-classes,
-  -misc-include-cleaner
+  -modernize-return-braced-init-list,
+  -modernize-use-trailing-return-type,
+  -performance-enum-size,
+  -portability-avoid-pragma-once,
+  -readability-function-cognitive-complexity,
+  -readability-identifier-length,
+  -readability-magic-numbers,
+  -readability-math-missing-parentheses
 
-WarningsAsErrors: ''
-HeaderFilterRegex: '.*/(include|src|apps)/.*'
+# Why each removal:
+#   easily-swappable-parameters   Numerical code is made of adjacent doubles: (x, y),
+#                                 (range, bearing). Strong types for each would be a
+#                                 redesign; the golden vectors pin the argument order
+#                                 of the numerical functions instead.
+#   avoid/readability-magic-numbers
+#                                 The constants are the physics (0.1 s scans, 2 dof);
+#                                 the ones that are choices are already named.
+#   pro-bounds-pointer-arithmetic Only fires on argv[i], which main cannot avoid.
+#   include-cleaner               Flags Eigen's and GoogleTest's umbrella headers,
+#                                 which are the documented way to include them.
+#   non-private-member-variables  The data types are deliberately plain structs.
+#   return-braced-init-list       Style only; naming the returned type reads better
+#                                 for Eigen types.
+#   use-trailing-return-type      Style only, and contrary to the whole codebase.
+#   enum-size                     Shrinking an enum below int saves nothing here.
+#   avoid-pragma-once             Every compiler this targets supports it (CON-002).
+#   function-cognitive-complexity process_scan is the tracker's one loop, written to
+#                                 be read top to bottom; splitting it to pass a
+#                                 threshold would scatter one algorithm.
+#   identifier-length             P, S, H, F, x are the filter's own symbols.
+#   math-missing-parentheses      Style; the expressions follow the written maths.
+
+# Any finding fails. A check that is allowed to warn is a check that is ignored.
+WarningsAsErrors: '*'
+
+# Our headers only. Eigen and GoogleTest are SYSTEM includes (ADR-007) and are
+# never analysed, for the same reason they are not held to our compiler warnings.
+HeaderFilterRegex: '/(include|src|apps|tests)/'
 
 CheckOptions:
   # Naming follows the conventions used throughout this repository: types in

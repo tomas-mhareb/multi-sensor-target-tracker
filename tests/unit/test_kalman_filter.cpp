@@ -209,7 +209,7 @@ TEST(Update, ReproducesTheScalarBlend) {
     // variance 100/29 = 3.448276.
     StateVector state;
     state << 100.0, 100.0, 0.0, 0.0;
-    StateMatrix covariance = StateMatrix::Identity() * 25.0;
+    const StateMatrix covariance = StateMatrix::Identity() * 25.0;
     KalmanFilter kf(state, covariance, 0.0);
 
     const Eigen::Vector2d measurement(110.0, 110.0);

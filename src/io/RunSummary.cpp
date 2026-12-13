@@ -26,6 +26,8 @@ std::map<std::string, core::CartesianPoint> read_sensor_positions(const std::str
     std::map<std::string, core::CartesianPoint> positions;
     for (const auto& [sensor_id, position] : summary.at("sensor_positions").items()) {
         if (!position.is_array() || position.size() != 2) {
+            // Built once, on the way to an exception; the temporaries cost nothing.
+            // NOLINTNEXTLINE(performance-inefficient-string-concatenation)
             throw std::runtime_error(path + ": sensor '" + sensor_id +
                                      "' position must be a pair [x_m, y_m]");
         }
