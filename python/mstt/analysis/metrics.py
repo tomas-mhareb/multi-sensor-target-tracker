@@ -29,6 +29,7 @@ import numpy as np
 
 from mstt.io.measurement_jsonl import FALSE_ALARM_TARGET_ID, read_measurements_jsonl
 from mstt.io.track_jsonl import TrackEstimate, read_tracks_jsonl
+from mstt.tracking.association import UNASSIGNED, solve_assignment
 from mstt.tracking.kalman import (
     NEES_DOF,
     NIS_DOF_POSITION,
@@ -150,34 +151,87 @@ def load_truth(path: Path | str) -> dict[tuple[int, float], np.ndarray]:
 
 
 def assign_tracks_to_targets(
-    estimates: Sequence[TrackEstimate], target_ids: Iterable[int]
+    estimates: Sequence[TrackEstimate],
+    target_ids: Iterable[int],
+    truth: dict[tuple[int, float], np.ndarray] | None = None,
 ) -> dict[int, int]:
     """Map each ``track_id`` to the ``target_id`` it is scored against.
 
     ``track_id`` is invented by the tracker and is never equal to a ``target_id`` by
     assumption (docs/conventions.md section 5), so scoring requires an explicit
     assignment computed after the run. Indexing truth by ``track_id`` would measure
-    nothing.
+    nothing at all.
 
-    At V0.3 the assignment is required to be unambiguous: one track, one target. That
-    is a deliberate restriction rather than a simplification -- with several of either,
-    the assignment itself becomes a decision that affects every reported figure, and
-    making it badly is how a multi-target tracker gets a flattering RMSE. A real
-    assignment, minimising total error over the run, arrives with SYS-012 at V0.8.
+    **The assignment is itself solved globally** (V0.5), by the same algorithm the
+    tracker uses to associate measurements: cost is a track's mean position error
+    against a candidate target over the samples they share, and the total is minimised
+    under a one-to-one constraint. Pairing each track with whichever target it happens
+    to be nearest would be greedy assignment wearing a different hat, with the same
+    failure -- two tracks claiming one target, and a flattering RMSE from a mapping
+    nobody checked.
+
+    Args:
+        estimates: The tracker's output.
+        target_ids: Every target in the truth file.
+        truth: Required when there is more than one of either. Omitting it for the
+            one-to-one case keeps every V0.3 and V0.4 call site working unchanged.
 
     Raises:
-        ValueError: If there is not exactly one track and one target.
+        ValueError: If the counts differ, if truth is needed and absent, or if a
+            track and a target share no sample and so cannot be compared.
     """
     track_ids = sorted({estimate.track_id for estimate in estimates})
     targets = sorted(set(target_ids))
 
-    if len(track_ids) != 1 or len(targets) != 1:
+    if len(track_ids) == 1 and len(targets) == 1:
+        return {track_ids[0]: targets[0]}
+
+    if len(track_ids) != len(targets):
+        # Unequal counts mean a missed or spurious track, and scoring the remainder
+        # would quietly report on a subset. Counting those is track continuity and
+        # false-track rate -- SYS-012 at V0.8, which needs the track management of
+        # V0.6 before either number means anything.
         raise ValueError(
-            "V0.3 scoring requires exactly one track and one target, found "
-            f"{len(track_ids)} track(s) and {len(targets)} target(s). A real "
-            "truth-to-track assignment arrives with SYS-012 at V0.8."
+            f"cannot assign {len(track_ids)} track(s) to {len(targets)} target(s): the "
+            "counts must match. Unequal counts are track continuity and false-track "
+            "rate, which are SYS-012 at V0.8."
         )
-    return {track_ids[0]: targets[0]}
+    if truth is None:
+        raise ValueError(
+            "truth is required to assign more than one track; without it there is "
+            "nothing to compute an assignment cost from"
+        )
+
+    by_track: dict[int, list[TrackEstimate]] = {}
+    for estimate in estimates:
+        by_track.setdefault(estimate.track_id, []).append(estimate)
+
+    cost = np.zeros((len(track_ids), len(targets)))
+    for row, track_id in enumerate(track_ids):
+        for column, target_id in enumerate(targets):
+            errors = [
+                float(
+                    np.linalg.norm(
+                        estimate.state[:2]
+                        - truth[(target_id, round(estimate.t_s, TIME_DECIMALS))][:2]
+                    )
+                )
+                for estimate in by_track[track_id]
+                if (target_id, round(estimate.t_s, TIME_DECIMALS)) in truth
+            ]
+            if not errors:
+                raise ValueError(
+                    f"track {track_id} and target {target_id} share no timestamp, so "
+                    "no assignment cost can be computed between them"
+                )
+            cost[row, column] = float(np.mean(errors))
+
+    solution, _ = solve_assignment(cost)
+    return {
+        track_ids[row]: targets[column]
+        for row, column in enumerate(solution)
+        if column != UNASSIGNED
+    }
 
 
 def error_metrics(
@@ -407,6 +461,24 @@ def estimation_consistency(
     )
 
 
+def read_sensor_positions_for_plot(run_dir: Path | str) -> dict[str, tuple[float, float]]:
+    """Sensor positions from a run's summary, keyed by sensor id.
+
+    A measurement is expressed relative to its own sensor, so anything converting one
+    to world coordinates needs this. The C++ engine reads the same field for the same
+    reason; the name carries ``for_plot`` only to keep it distinct from the engine's
+    own reader, which lives on the other side of the language boundary.
+    """
+    summary_path = Path(run_dir) / "run_summary.json"
+    if not summary_path.is_file():
+        return {}
+    summary = json.loads(summary_path.read_text())
+    return {
+        sensor_id: (float(position[0]), float(position[1]))
+        for sensor_id, position in summary.get("sensor_positions", {}).items()
+    }
+
+
 def read_manoeuvre_intervals(run_dir: Path | str) -> tuple[tuple[float, float], ...]:
     """Read ``(start_s, end_s)`` pairs from a run's summary, across all targets.
 
@@ -534,7 +606,7 @@ def evaluate_run(
 
     truth = load_truth(run_dir / "truth.csv")
     target_ids = {target_id for target_id, _ in truth}
-    assignment = assign_tracks_to_targets(estimates, target_ids)
+    assignment = assign_tracks_to_targets(estimates, target_ids, truth)
 
     steady_state = error_metrics(estimates, truth, assignment, since_s=settling_s)
     baseline = measurement_baseline(run_dir)

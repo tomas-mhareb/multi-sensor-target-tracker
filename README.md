@@ -9,10 +9,10 @@ software-in-the-loop environments are actually built — the software under test
 program, the simulation environment is separate infrastructure. See
 [ADR-006](docs/design-decisions.md).
 
-> **Status: V0.4.** The simulator, radar model, and a linear Kalman filter work end to
-> end, and the filter is now tuned and scored against a manoeuvring target. Data
-> association, multi-target tracking, the camera, and sensor fusion are not
-> implemented. Every performance figure below was measured; nothing is projected.
+> **Status: V0.5.** The simulator, radar model, and a linear Kalman filter work end to
+> end, tuned against a manoeuvring target, and now tracks several targets at once
+> with gated global nearest-neighbour association. Track management, the camera and
+> sensor fusion are not implemented. Every performance figure below was measured; nothing is projected.
 
 ## Scope
 
@@ -35,31 +35,46 @@ scenario YAML  →  simulator (Python)  →  measurements.jsonl  →  tracker (C
 | Position/velocity RMSE and NIS consistency scoring | 0.3 | Working |
 | Coordinated-turn manoeuvres, scheduled per target | 0.4 | Working |
 | NEES estimation-consistency scoring, split by flight phase | 0.4 | Working |
-| Data association and gating | 0.5 | Not started |
-| Multi-target tracking and track management | 0.6 | Not started |
+| Validation gating and global nearest-neighbour association | 0.5 | Working |
+| Multi-target tracking, 10 targets at 298 us per scan | 0.5 | Working |
+| Track confirmation, deletion, and structured logging | 0.6 | Not started |
 | Bearing-only camera, EKF, sensor fusion | 0.9 | Not started |
 
 ## Measured results
 
-Two scenarios, identical but for the manoeuvre: one 10 Hz radar, 2 m range noise, 1°
-bearing noise, no clutter, 570 detections over 60 s, `q = 0.5 m²/s³`. `H_manoeuvring`
-adds two opposing 90° turns at 10 °/s. Measured on DEV-1; full detail and method in
+Four scenarios, `q = 0.5 m²/s³`, gate 0.9999, 5 s settling window, measured on
+DEV-1. Method and every intermediate number in
 [`docs/test-results.md`](docs/test-results.md).
 
-| | `G_single_clean` | `H_manoeuvring` |
-|---|---|---|
-| Unfiltered measurement position RMSE | 6.90 m | 5.49 m |
-| Filter position RMSE (after 5 s settling) | **1.81 m** | **2.14 m** |
-| Filter velocity RMSE (after 5 s settling) | **0.67 m/s** | **1.71 m/s** |
-| Improvement over a single measurement | 3.82× | 2.56× |
-| NIS mean (expected 2.0) | 1.87 (−1.53 s.e.) | **2.00 (+0.03 s.e.)** |
-| NIS inside the 95% interval (SYS-006 needs ≥ 90%) | 94.55% | 94.90% |
+| | `G_single_clean` | `H_manoeuvring` | `D_crossing` | `C_multi_target` |
+|---|---|---|---|---|
+| Targets | 1 | 1, manoeuvring | 2, crossing | **10** |
+| Tracks held | 1 | 1 | 2 | 10 |
+| Spurious tracks | 0 | 0 | 0 | 0 |
+| Position RMSE | **1.81 m** | **2.14 m** | **1.69 m** | **2.18 m** |
+| Velocity RMSE | 0.67 m/s | 1.71 m/s | 0.68 m/s | 0.72 m/s |
+| Improvement | 3.82× | 2.56× | 4.55× | 4.30× |
+| Mean NIS (expect 2.0) | 1.87 | 2.00 | 1.97 | 1.94 |
+| SYS-006 | Pass | Pass | Pass | Pass |
 
-The improvement factors are **not comparable between the two** — H's target flies
-closer to the radar, so its raw measurements are intrinsically better.
+Improvement factors are **not comparable between scenarios** — the geometry differs,
+so the unfiltered baselines do too.
 
-The Python reference filter and the C++ engine agree, over the same 570 measurements,
-to within half the resolution `tracks.jsonl` is written at — that is, exactly.
+### SYS-007 is met
+
+One update cycle for ten simultaneous targets, timed around the tracker only, over
+601 scans and six runs: **worst single scan 298.6 µs against a 10 ms budget — a 33×
+margin.** Read as a floor: ten targets with one sensor and no clutter is the easiest
+ten-target case there is.
+
+### The crossing
+
+`D_crossing`'s two targets pass at **exactly 0.00 m** separation. **Both tracks hold
+their original target before and after.** Identity flickers only inside the 0.4 s
+window where the targets are closer together than the sensor's own 7.2 m cross-range
+error — the information needed to tell them apart is not in the measurements there.
+Velocity is what recovers it: the two predictions diverge after the crossing and the
+global solver pairs correctly again.
 
 ### The V0.4 finding: SYS-006 passes and the covariance is still wrong
 
@@ -126,7 +141,7 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 
 | Path | Contents |
 |---|---|
-| `config/scenarios/` | Scenario definitions. `G_single_clean` is the V0.3 evaluation scenario, `H_manoeuvring` the V0.4 tuning scenario |
+| `config/scenarios/` | Eight scenarios. `G_single_clean` evaluates V0.3, `H_manoeuvring` tunes V0.4, `C_multi_target` and `D_crossing` exercise V0.5 association |
 | `python/mstt/sim/` | World, targets, motion, scenario loading |
 | `python/mstt/sensors/` | Radar model and coordinate geometry |
 | `python/mstt/tracking/` | **Reference** Kalman filter — test equipment, not product ([ADR-009](docs/design-decisions.md)) |
@@ -149,7 +164,7 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 
 ## Testing
 
-400 tests: 314 Python, 86 C++. Every figure in this README was measured on DEV-1
+656 tests: 525 Python, 131 C++. Every figure in this README was measured on DEV-1
 (macOS, Intel i7-8559U); platform definitions are in
 [`docs/test-results.md`](docs/test-results.md).
 

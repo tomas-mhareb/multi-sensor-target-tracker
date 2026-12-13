@@ -9,6 +9,8 @@
 name: C_multi_target
 description: Ten targets on diverging headings at a range of speeds.
 
+seed: 20260915
+
 simulation:
   duration_s: 60.0
   timestep_s: 0.1
@@ -24,3 +26,29 @@ targets:
   - {id: 8,  position_m: [-400.0,   50.0], velocity_mps: [ 5.0,  4.0]}
   - {id: 9,  position_m: [-400.0,   70.0], velocity_mps: [ 4.0,  5.0]}
   - {id: 10, position_m: [-400.0,   90.0], velocity_mps: [ 3.0,  6.0]}
+
+# Radar added at V0.5, when data association made this scenario trackable for the
+# first time. It had existed since V0.1 as truth only.
+#
+# Placed at (0, -400) rather than at the site datum. Ten targets fan out from
+# x = -400 and several pass within 30 m of the origin, where bearing is
+# ill-conditioned and the cross-range error collapses -- a geometry that would
+# confound the association result with a sensor artefact. From here every target
+# stays between 204 m and 878 m away for the whole run, inside the 1000 m maximum
+# range throughout.
+#
+# False alarms are off. V0.5 initiates a track per unassociated measurement and never
+# deletes one, so clutter would grow the track list without bound; track management is
+# SYS-008 at V0.6. Detection probability stays at 0.95 so the measurement interval
+# still varies.
+
+sensors:
+  - id: radar_0
+    type: radar
+    position_m: [0.0, -400.0]
+    update_rate_hz: 10.0
+    range_noise_m: 2.0
+    bearing_noise_deg: 1.0
+    detection_probability: 0.95
+    false_alarm_rate_per_scan: 0.0
+    max_range_m: 1000.0

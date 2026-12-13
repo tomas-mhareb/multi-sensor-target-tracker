@@ -16,7 +16,7 @@
 #include "mstt/io/MeasurementReader.hpp"
 #include "mstt/io/RunSummary.hpp"
 #include "mstt/io/TrackWriter.hpp"
-#include "mstt/tracking/SingleTargetTracker.hpp"
+#include "mstt/tracking/MultiTargetTracker.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -51,7 +51,7 @@ void print_usage(std::ostream& stream) {
 struct Options {
     std::string run_dir;
     std::string out_path;
-    mstt::tracking::TrackerConfig tracker;
+    mstt::tracking::MultiTargetTrackerConfig tracker;
 };
 
 /// Parse one numeric option, rejecting trailing junk.
@@ -93,6 +93,8 @@ Options parse_arguments(int argc, char** argv) {
             options.out_path = require_value("--out");
         } else if (flag == "--q") {
             options.tracker.process_noise_intensity_mps3 = parse_number(flag, require_value("--q"));
+        } else if (flag == "--gate") {
+            options.tracker.gate_probability = parse_number(flag, require_value("--gate"));
         } else if (flag == "--velocity-sigma") {
             options.tracker.initial_velocity_sigma_mps =
                 parse_number(flag, require_value("--velocity-sigma"));
@@ -114,8 +116,8 @@ int run(const Options& options) {
     const std::string measurements_path = options.run_dir + "/measurements.jsonl";
     const std::string summary_path = options.run_dir + "/run_summary.json";
 
-    mstt::tracking::SingleTargetTracker tracker(options.tracker,
-                                                mstt::io::read_sensor_positions(summary_path));
+    mstt::tracking::MultiTargetTracker tracker(options.tracker,
+                                               mstt::io::read_sensor_positions(summary_path));
     mstt::io::MeasurementReader reader(measurements_path);
     mstt::io::TrackWriter writer(options.out_path);
 
@@ -127,18 +129,43 @@ int run(const Options& options) {
     double nis_total = 0.0;
     long long nis_samples = 0;
 
-    while (const auto measurement = reader.next()) {
+    // The unit of work is a scan, not a measurement: association is a decision about
+    // a set of measurements taken together. A scan is accumulated from the stream and
+    // dispatched when the timestamp or the sensor changes, so the reader stays
+    // streaming and a run's measurements are never all held in memory at once.
+    std::vector<mstt::io::Measurement> scan;
+    const auto dispatch = [&]() {
+        if (scan.empty()) {
+            return;
+        }
         const auto started = std::chrono::steady_clock::now();
-        const mstt::io::TrackRecord record = tracker.process(*measurement);
+        const std::vector<mstt::io::TrackRecord> records = tracker.process_scan(scan);
         const auto finished = std::chrono::steady_clock::now();
 
+        // Timed per scan, which is what SYS-007 specifies: one update cycle for ten
+        // simultaneous targets. Dividing by the measurement count would report the
+        // cost of a track rather than of a cycle, and association is quadratic in the
+        // scan's size, so the two diverge exactly where it matters.
         cycle_us.push_back(std::chrono::duration<double, std::micro>(finished - started).count());
-        if (record.kind == "update") {
-            nis_total += record.nis;
-            ++nis_samples;
+        for (const mstt::io::TrackRecord& record : records) {
+            if (record.kind == "update") {
+                nis_total += record.nis;
+                ++nis_samples;
+            }
+            writer.write(record);
         }
-        writer.write(record);
+        scan.clear();
+    };
+
+    while (const auto measurement = reader.next()) {
+        const bool continues_scan = !scan.empty() && scan.front().t_s == measurement->t_s &&
+                                    scan.front().sensor_id == measurement->sensor_id;
+        if (!continues_scan) {
+            dispatch();
+        }
+        scan.push_back(*measurement);
     }
+    dispatch();
 
     if (cycle_us.empty()) {
         std::cerr << "no measurements read from " << measurements_path << "\n";
@@ -154,24 +181,30 @@ int run(const Options& options) {
               << "mean NIS          : " << std::fixed << std::setprecision(4)
               << (nis_samples > 0 ? nis_total / static_cast<double>(nis_samples) : 0.0) << " over "
               << nis_samples << " updates\n"
+              << "scans             : " << cycle_us.size() << "\n"
+              << "tracks            : " << tracker.track_count() << " held, "
+              << tracker.tracks_initiated() << " initiated\n"
               << "cycle time        : mean " << std::setprecision(2) << mean_us << " us, median "
-              << cycle_us[cycle_us.size() / 2] << " us, max " << cycle_us.back() << " us\n"
-              << "                    (single target; SYS-007 is specified for ten and is "
-                 "not measured here)\n"
+              << cycle_us[cycle_us.size() / 2] << " us, max " << cycle_us.back() << " us per scan\n"
               << "written           : " << options.out_path << "\n";
 
-    if (tracker.ambiguous_measurements() > 0) {
-        // Loud, and on stderr, because the resulting track is not a valid measurement
-        // of filter performance and a quiet note would be read as a success.
-        std::cerr << "\nWARNING: " << tracker.ambiguous_measurements()
-                  << " measurement(s) arrived at a timestamp already seen from the same "
-                     "sensor.\n"
-                  << "This input requires data association, which arrives at V0.5. Every such\n"
-                  << "measurement was folded into the track regardless of whether it belongs "
-                     "to it,\n"
-                  << "so this run's accuracy figures are not valid. Use a clutter-free "
-                     "scenario\n"
-                  << "such as config/scenarios/G_single_clean.yaml.\n";
+    if (tracker.measurements_unassociated() > static_cast<long long>(tracker.track_count())) {
+        // Loud, and on stderr, because the resulting tracks are not a valid
+        // measurement of filter performance and a quiet note would read as success.
+        //
+        // On a clean scenario the only unassociated measurements are the ones that
+        // initiated each track, so this count equals the track count exactly. Any
+        // excess means measurements arrived belonging to no track: clutter, or a
+        // track whose gate had drifted off its target. V0.5 initiates a track for
+        // each and never deletes it, so the run is outside the tool's validity.
+        std::cerr << "\nWARNING: " << tracker.measurements_unassociated()
+                  << " measurement(s) were associated with no existing track, against "
+                  << tracker.track_count() << " track(s) held.\n"
+                  << "Each initiated a track that V0.5 will never delete. Track management "
+                     "is V0.6\n"
+                  << "(SYS-008), so a cluttered scenario's accuracy figures are not valid "
+                     "here. Use\n"
+                  << "a clutter-free scenario such as config/scenarios/D_crossing.yaml.\n";
         return 2;
     }
 

@@ -29,6 +29,199 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
+## V0.5 — 2026-12-12
+
+**Branch:** `feature/data-association`
+**Platform:** DEV-1 unless stated
+**What is new:** gating and global nearest-neighbour association. The filter
+mathematics is unchanged from V0.3; all of V0.5 is deciding which measurement updates
+which track.
+
+### Test suites
+
+| Suite | Count | Result |
+|---|---|---|
+| `pytest python/tests` | **525** | all pass |
+| `ctest --test-dir build` | **131** | all pass |
+| `ruff check` / `ruff format --check` | clean | |
+
+Python grew by 204, C++ by 45. `SingleTargetTracker` and its 8 tests were removed;
+three migrated to the new suite because they assert the tracking cycle rather than
+association.
+
+### Requirement verification
+
+| ID | Method | Result |
+|---|---|---|
+| SYS-003 | Test | **Pass** — `tracks.jsonl` byte-identical across reruns on the 10-target run |
+| SYS-005 | Analysis | **Pass** on all four trackable scenarios |
+| SYS-006 | Analysis | **Pass** on all four |
+| **SYS-007** | Test | **Pass** — worst scan 298.6 µs against a 10 ms budget |
+| SYS-014 | Analysis | **Fail** — unchanged from V0.4 |
+
+### The regression check
+
+Before anything else: the multi-target path must reproduce the single-target result,
+or the refactor has changed the answer rather than the structure.
+
+| | V0.4 | V0.5 |
+|---|---|---|
+| `G_single_clean` position RMSE | 1.8072 m | **1.8072 m** |
+| `G_single_clean` velocity RMSE | 0.6692 m/s | **0.6692 m/s** |
+| `G_single_clean` mean NIS | 1.8717 | **1.8717** |
+| `H_manoeuvring` position RMSE | 2.1422 m | **2.1422 m** |
+| `H_manoeuvring` mean NIS | 2.0026 | **2.0026** |
+
+Identical to the last digit. The association layer is a no-op on a single-target
+scenario, which is exactly what it should be.
+
+### The gate, and why the default is not the textbook value
+
+The first run of the multi-target path on `G_single_clean` produced **three tracks for
+one target** and a mean NIS of 1.2175. Not a coding error.
+
+A consistent filter exceeds a gate set at probability `P_G` about `(1 - P_G)` of the
+time. With no deletion rule, every such rejection starts a permanent duplicate track.
+
+| `P_G` | Threshold | Expected rejections over 569 updates | Tracks on `G_single_clean` | Mean NIS |
+|---|---|---|---|---|
+| 0.99 | 9.21 | 5.69 | **3** | 1.2175 |
+| 0.999 | 13.82 | 0.569 | 1 | 1.8717 |
+| **0.9999** | **18.42** | **0.057** | **1** | **1.8717** |
+| 0.99999 | 23.03 | 0.006 | 1 | 1.8717 |
+
+`P_G = 0.9999` is the default, chosen so the expected count stays well below one per
+run. The cost is a wider gate admitting more clutter, but V0.5 cannot handle clutter
+for the same missing reason, so nothing that exists is traded away. **This is a
+mitigation, not a fix**; SYS-008 at V0.6 is what lets the gate be tightened back
+toward the 0.99 the literature suggests.
+
+### Accuracy across all four trackable scenarios
+
+`q = 0.5 m²/s³`, gate 0.9999, settling window 5 s.
+
+| | `G_single_clean` | `H_manoeuvring` | `D_crossing` | `C_multi_target` |
+|---|---|---|---|---|
+| Targets | 1 | 1 (manoeuvring) | 2 | 10 |
+| Tracks held | 1 | 1 | 2 | 10 |
+| Spurious tracks | 0 | 0 | 0 | 0 |
+| Measurements | 570 | 570 | 770 | 5724 |
+| Position RMSE | 1.8072 m | 2.1422 m | **1.6927 m** | **2.1830 m** |
+| Velocity RMSE | 0.6692 m/s | 1.7119 m/s | **0.6750 m/s** | **0.7207 m/s** |
+| Improvement | 3.82× | 2.56× | 4.55× | 4.30× |
+| Mean NIS | 1.8717 | 2.0026 | 1.9681 | 1.9396 |
+| Inside 95% | 0.9455 | 0.9490 | 0.9544 | 0.9543 |
+| SYS-006 | Pass | Pass | Pass | Pass |
+
+Improvement factors are not comparable between scenarios with different geometry; see
+the V0.4 note.
+
+### SYS-007 — cycle time for ten simultaneous targets
+
+`C_multi_target`, 601 scans, 10 tracks held throughout. Timed around `process_scan`
+only: predict every track, build the gated cost matrix, solve the assignment, update
+every paired track. Reading, parsing and writing are excluded.
+
+| Run | Mean | Median | Max |
+|---|---|---|---|
+| 1 | 12.79 µs | 11.60 µs | 298.56 µs |
+| 2 | 13.79 µs | 12.36 µs | 102.60 µs |
+| 3 | 13.95 µs | 12.79 µs | 54.54 µs |
+| 4 | 12.75 µs | 11.94 µs | 135.78 µs |
+| 5 | 11.97 µs | 11.45 µs | 57.36 µs |
+| 6 | 14.76 µs | 12.80 µs | 262.62 µs |
+
+**Worst single scan across six runs: 298.6 µs, against a 10 ms budget. A 33× margin.
+SYS-007 is met.**
+
+Read as a floor, not a headline. Ten targets with one sensor and no clutter is the
+easiest ten-target case there is: gating holds the cost matrix at 10×10 and the
+solver's O(n³) has nothing to work on.
+
+### The crossing — what `D_crossing` was written for
+
+The two targets pass at **exactly 0.00 m** separation at t = 20.0 s.
+
+| t (s) | Truth separation |
+|---|---|
+| 19.0 | 14.14 m |
+| 19.5 | 7.07 m |
+| 19.7 | 4.24 m |
+| 20.0 | **0.00 m** |
+| 20.3 | 4.24 m |
+| 21.0 | 14.14 m |
+
+**Both tracks hold their original target before and after.** Identity flickers four
+times, all inside 19.7–20.1 s, where truth separation is under 4.24 m against a
+cross-range measurement sigma of 7.2 m at that range. The information needed to tell
+the two apart is not in the measurements there, so no algorithm could do better.
+
+What recovers it is **velocity**. The two tracks' predictions depend on heading, so
+after the crossing they diverge and the global solver pairs correctly again. A
+position-only tracker would have no way back.
+
+### Verification of the solver
+
+Checked against **brute force** — every permutation, for matrices small enough to
+enumerate — on both sides of the language boundary, 80 random cases per side across
+both orientations. Exhaustive enumeration establishes that an answer is optimal, where
+a second library would establish only that two implementations concur.
+
+#### Mutation testing
+
+Python, against the golden vectors:
+
+| Injected | Result |
+|---|---|
+| Greedy `argmin` instead of the global solver | **caught**, 35 cases |
+| Gate skipped entirely | **caught**, 7 cases |
+| Gate comparison `<=` → `<` | escaped, then caught after a boundary case was added |
+| Size-derived sentinel → fixed `gate + 1` | escaped, then caught after a real counterexample was added |
+
+C++, same vectors:
+
+| Injected | Result |
+|---|---|
+| Gate comparison made strict | **caught**, 3 cases |
+| Sentinel loses its size scaling | **BUILD FAILED** under `-Werror` |
+| Forced pairs no longer discarded | **caught**, 4 cases |
+| Dual potentials stop updating | **caught**, 2 cases |
+
+### Defects found and corrected during V0.5
+
+1. **Three tracks for one target**, found by regression rather than by a test. The
+   gate default, not the code; see above.
+2. **The sentinel justification was wrong, though its conclusion was right.** The
+   docstring claimed a fixed constant "would fail by preferring a gated-out pair". A
+   hand-built case to provoke that failed to reproduce it, and the argument offered
+   next — that any sentinel above the gate suffices, since swapping a sentinel for an
+   admissible pair always reduces the total — is also wrong: it compares one position
+   at a time where two assignments differ in several at once. Brute force over 4000
+   random gated matrices found **111 disagreements**. In the one now kept as the
+   golden case `sentinel_pressure`, a sentinel of 10.21 makes the solver abandon a
+   track holding an admissible measurement at 8.13, because dropping it buys two
+   cheaper pairs elsewhere.
+3. **Two wrong test expectations, both mine.** A sentinel test compared a value taken
+   from a 1×1 matrix against a requirement about a 5×5 one. A truth-to-track test
+   asserted a swapped assignment for numbers where greedy and global in fact agree —
+   the implementation was right to disagree with it.
+4. **Two orphaned test helpers**, caught by `-Werror` after the single-target tests
+   were removed.
+
+### Not yet measured
+
+- **Clutter.** `B_single_noisy`, `E_missed_detections` and `F_false_alarms` remain
+  untracked. V0.5 initiates a track per unassociated measurement and never deletes
+  one, so a cluttered run grows the track list without bound. The tracker refuses past
+  a ceiling and the app warns, rather than producing a plausible-looking answer.
+- **SYS-008, SYS-009** — track confirmation, deletion, structured logging. V0.6.
+- **Track continuity and false-track count** (the rest of SYS-012). Both need
+  deletion before either means anything.
+- **SYS-007 under clutter or a second sensor.** Both change the scan size, which is
+  what the cost is quadratic in.
+
+---
+
 ## V0.4 — 2026-12-11
 
 **Branch:** `feature/manoeuvring-target`

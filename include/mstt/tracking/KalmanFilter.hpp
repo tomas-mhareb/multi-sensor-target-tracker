@@ -146,6 +146,30 @@ public:
     /// at compile time. The dimension is a property of the sensor, known statically:
     /// 2 for a converted radar position, 1 for the bearing-only camera of V0.9.
     ///
+    /// NIS of a candidate measurement, **without** consuming it.
+    ///
+    /// The gating query of V0.5: could this measurement have come from this track?
+    /// Identical arithmetic to the first half of update(), deliberately -- the gate
+    /// and the update must agree about what the innovation is, or a measurement could
+    /// be admitted on one basis and applied on another.
+    ///
+    /// Const, and that is the point. Gating compares every track against every
+    /// measurement before any pairing is chosen, so a version that advanced the
+    /// filter would make a pair's cost depend on how many candidates happened to be
+    /// examined before it.
+    template <int MeasDim>
+    [[nodiscard]] double innovation_statistic(
+        const Eigen::Matrix<double, MeasDim, 1>& measurement,
+        const Eigen::Matrix<double, MeasDim, core::kStateDim>& measurement_matrix,
+        const Eigen::Matrix<double, MeasDim, MeasDim>& measurement_covariance) const {
+        const Eigen::Matrix<double, MeasDim, 1> innovation =
+            measurement - measurement_matrix * state_;
+        const Eigen::Matrix<double, MeasDim, MeasDim> innovation_covariance =
+            measurement_matrix * covariance_ * measurement_matrix.transpose() +
+            measurement_covariance;
+        return normalized_innovation_squared<MeasDim>(innovation, innovation_covariance);
+    }
+
     /// @param measurement The measurement vector z.
     /// @param measurement_matrix H, mapping state to measurement space.
     /// @param measurement_covariance The sensor covariance R.
