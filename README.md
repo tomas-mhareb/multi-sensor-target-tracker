@@ -111,6 +111,11 @@ python -m mstt.analysis.evaluate --run data/runs/G_single_clean
 python -m mstt.viz.plot_tracks --run data/runs/G_single_clean
 ```
 
+Three plotting tools, for three stages — `plot_truth` for the targets alone,
+`plot_run` to see what the sensors reported, `plot_tracks` for the filter's output.
+Only the last needs a tracked run. See the
+[runbook](docs/runbook.md#choosing-a-plot).
+
 Tests:
 
 ```bash
