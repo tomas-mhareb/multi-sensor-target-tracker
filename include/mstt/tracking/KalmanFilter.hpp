@@ -72,6 +72,20 @@ struct UpdateReport {
 /// innovations are larger than S admits and good measurements will eventually be
 /// rejected. Well below 2 means it is underconfident and discarding precision it has.
 /// This turns "the track looks about right" into a number that can fail. See SYS-006.
+/// The gating statistic and the log-determinant of one innovation covariance (V0.7).
+///
+/// Returned together because ADR-018's association cost is `nis + ln|S|` and both come
+/// from the same `S`. Keeping them in one value means a caller cannot pair a NIS from
+/// one `S` with a determinant from another.
+struct InnovationStatistics {
+    /// `nu' S^-1 nu`, dimensionless, chi-squared with MeasDim degrees of freedom.
+    double nis = 0.0;
+
+    /// `ln|S|`. Negative whenever the uncertainty ellipse is under one squared unit of
+    /// area, so a caller may not assume a sign.
+    double log_determinant = 0.0;
+};
+
 template <int MeasDim>
 [[nodiscard]] double normalized_innovation_squared(
     const Eigen::Matrix<double, MeasDim, 1>& innovation,
@@ -162,12 +176,46 @@ public:
         const Eigen::Matrix<double, MeasDim, 1>& measurement,
         const Eigen::Matrix<double, MeasDim, core::kStateDim>& measurement_matrix,
         const Eigen::Matrix<double, MeasDim, MeasDim>& measurement_covariance) const {
+        return innovation_statistics<MeasDim>(measurement, measurement_matrix,
+                                              measurement_covariance)
+            .nis;
+    }
+
+    /// The gating statistic and the log-determinant of the same S (V0.7).
+    ///
+    /// Both quantities come from one `S = H P H' + R`, and the association cost of
+    /// ADR-018 needs both for every track-measurement pair, so computing them together
+    /// halves the work and -- more to the point -- makes it impossible for the gate and
+    /// the cost to disagree about which `S` they are talking about.
+    ///
+    /// Const for the same reason innovation_statistic is: association compares every
+    /// track against every measurement before any pairing is chosen, so a version that
+    /// advanced the filter would make a pair's cost depend on how many candidates
+    /// happened to be examined before it.
+    ///
+    /// @throws std::domain_error if `|S|` is not positive. For a covariance that is
+    ///         symmetric positive-definite it always is, so a failure here is a defect
+    ///         in the filter rather than a condition to paper over with a floor.
+    template <int MeasDim>
+    [[nodiscard]] InnovationStatistics innovation_statistics(
+        const Eigen::Matrix<double, MeasDim, 1>& measurement,
+        const Eigen::Matrix<double, MeasDim, core::kStateDim>& measurement_matrix,
+        const Eigen::Matrix<double, MeasDim, MeasDim>& measurement_covariance) const {
         const Eigen::Matrix<double, MeasDim, 1> innovation =
             measurement - measurement_matrix * state_;
         const Eigen::Matrix<double, MeasDim, MeasDim> innovation_covariance =
             measurement_matrix * covariance_ * measurement_matrix.transpose() +
             measurement_covariance;
-        return normalized_innovation_squared<MeasDim>(innovation, innovation_covariance);
+
+        const double determinant = innovation_covariance.determinant();
+        if (!(determinant > 0.0)) {
+            throw std::domain_error(
+                "innovation covariance has a non-positive determinant: " +
+                std::to_string(determinant) + "; S must be positive-definite");
+        }
+        return InnovationStatistics{
+            normalized_innovation_squared<MeasDim>(innovation, innovation_covariance),
+            std::log(determinant)};
     }
 
     /// @param measurement The measurement vector z.

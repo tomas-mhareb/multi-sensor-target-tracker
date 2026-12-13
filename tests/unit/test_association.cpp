@@ -369,11 +369,14 @@ TEST(AssociationCost, AddsEachTracksOwnLogDeterminant) {
     EXPECT_NEAR(cost(1, 1), 3.5, kTight);
 }
 
-TEST(AssociationCost, ChargesPerTrackAndNotPerMeasurement) {
-    // The whole mechanism depends on this. S = H P H' + R is a property of the track's
-    // prediction, so the penalty is constant along a row: it cancels when one track
-    // competes with itself across measurements, and does not cancel when two tracks
-    // compete for the same measurement, which is the case ADR-017 is about.
+TEST(AssociationCost, BroadcastsASingleColumnAlongEachRow) {
+    // The per-track form, correct only for a sensor whose R is fixed. Constant along a
+    // row, so it cancels when one track competes with itself across measurements and
+    // does not cancel when two tracks compete for one measurement -- the case ADR-017
+    // is about. **This engine does not use this form**: ADR-004's converted measurement
+    // makes |R_xy| proportional to the square of the measurement's range, so the
+    // tracker passes a full matrix. Kept because it is the textbook form, and an
+    // Eigen::VectorXd converts straight to it.
     Eigen::VectorXd determinants(2);
     determinants << 7.0, -3.0;
 
@@ -381,6 +384,42 @@ TEST(AssociationCost, ChargesPerTrackAndNotPerMeasurement) {
 
     EXPECT_TRUE(cost.row(0).isApproxToConstant(7.0));
     EXPECT_TRUE(cost.row(1).isApproxToConstant(-3.0));
+}
+
+TEST(AssociationCost, ChargesPerPairWhenGivenAFullMatrix) {
+    // What the tracker actually passes, because S = H P H' + R_j depends on the
+    // measurement through R_j as well as on the track through P.
+    const Eigen::MatrixXd cost =
+        association_cost(Eigen::MatrixXd::Zero(2, 2), make({{1.0, 2.0}, {3.0, 4.0}}));
+
+    EXPECT_NEAR(cost(0, 0), 1.0, kTight);
+    EXPECT_NEAR(cost(0, 1), 2.0, kTight);
+    EXPECT_NEAR(cost(1, 0), 3.0, kTight);
+    EXPECT_NEAR(cost(1, 1), 4.0, kTight);
+}
+
+TEST(Associate, APerPairDeterminantDecidesBetweenTwoEquallyLikelyMeasurements) {
+    // Two measurements at the same Mahalanobis distance from one track. Only their own
+    // precision separates them, and the near one -- a smaller converted covariance --
+    // is the more probable origin. sigma_r = 2 m, sigma_theta = 1 degree.
+    // std::acos(-1.0) rather than M_PI, which is POSIX and not guaranteed under
+    // -std=c++17: exactly the portability class that broke the first Linux build.
+    const double degree = std::acos(-1.0) / 180.0;
+    const double factor = std::log(2.0 * 2.0 * degree * degree);
+    const double near = 2.0 * std::log(10.0) + factor;
+    const double far = 2.0 * std::log(900.0) + factor;
+    const Eigen::MatrixXd nis = make({{2.0, 2.0}});
+
+    const auto result =
+        associate(nis, gate_threshold(), association_cost(nis, make({{near, far}})));
+
+    EXPECT_EQ(result.measurement_for(0), 0) << "the precise measurement should win";
+}
+
+TEST(AssociationCost, RejectsAPerPairMatrixOfTheWrongWidth) {
+    EXPECT_THROW(static_cast<void>(association_cost(Eigen::MatrixXd::Zero(2, 3),
+                                                    Eigen::MatrixXd::Zero(2, 4))),
+                 std::invalid_argument);
 }
 
 TEST(AssociationCost, IsNegativeWhenTheUncertaintyEllipseIsSmall) {
@@ -396,6 +435,17 @@ TEST(AssociationCost, RejectsAMismatchedNumberOfDeterminants) {
     EXPECT_THROW(static_cast<void>(association_cost(Eigen::MatrixXd::Zero(3, 2),
                                                     Eigen::VectorXd::Zero(2))),
                  std::invalid_argument);
+}
+
+TEST(AssociationCost, AcceptsASquareMatrixAsPerPairRatherThanPerTrack) {
+    // The one shape that could be read either way is a single column, and there the
+    // two readings coincide. A 2x2 is unambiguously per-pair, and reading it as
+    // per-track would silently use column 0 for both measurements.
+    const Eigen::MatrixXd cost =
+        association_cost(Eigen::MatrixXd::Zero(2, 2), make({{1.0, 100.0}, {2.0, 200.0}}));
+
+    EXPECT_NEAR(cost(0, 1), 100.0, kTight);
+    EXPECT_NEAR(cost(1, 1), 200.0, kTight);
 }
 
 TEST(AssociationCost, RejectsNonFiniteInput) {

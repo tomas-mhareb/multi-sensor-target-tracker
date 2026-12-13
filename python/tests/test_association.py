@@ -329,18 +329,48 @@ def test_the_cost_adds_each_tracks_own_log_determinant():
     assert cost.tolist() == [[1.5, 2.5], [2.5, 3.5]]
 
 
-def test_the_log_determinant_is_charged_per_track_and_not_per_measurement():
-    """The whole mechanism depends on this. ``S = H P H' + R`` is a property of the
-    track's prediction, so the penalty is constant along a row and therefore cancels
-    when one track competes with itself across measurements -- and does *not* cancel
-    when two tracks compete for the same measurement, which is the case ADR-017 is
-    about."""
+def test_a_one_dimensional_determinant_is_broadcast_along_each_row():
+    """The per-track form, which is correct only for a sensor whose ``R`` is fixed.
+
+    Constant along a row, so it cancels when one track competes with itself across
+    measurements and does not cancel when two tracks compete for one measurement --
+    the case ADR-017 is about. **This engine does not use this form**: ADR-004's
+    converted measurement makes ``|R_xy|`` proportional to the square of the
+    measurement's range, so the engine passes a full matrix. The form is kept because
+    it is the textbook one and the golden vectors exercise both.
+    """
     nis = np.zeros((2, 4))
 
     cost = association_cost(nis, np.array([7.0, -3.0]))
 
     assert cost[0].tolist() == [7.0] * 4
     assert cost[1].tolist() == [-3.0] * 4
+
+
+def test_a_two_dimensional_determinant_is_charged_per_pair():
+    """What the engine actually passes, because ``S = H P H' + R_j`` depends on the
+    measurement through ``R_j`` as well as on the track through ``P``."""
+    cost = association_cost(np.zeros((2, 2)), np.array([[1.0, 2.0], [3.0, 4.0]]))
+
+    assert cost.tolist() == [[1.0, 2.0], [3.0, 4.0]]
+
+
+def test_a_per_pair_determinant_decides_between_two_equally_likely_measurements():
+    """Two measurements at the same Mahalanobis distance from one track. Only their
+    own precision can separate them, and the near one -- a smaller converted
+    covariance -- is the more probable origin."""
+    near = 2.0 * math.log(10.0) + math.log(2.0**2 * math.radians(1.0) ** 2)
+    far = 2.0 * math.log(900.0) + math.log(2.0**2 * math.radians(1.0) ** 2)
+    nis = np.array([[2.0, 2.0]])
+
+    result = associate(nis, cost_values=association_cost(nis, np.array([[near, far]])))
+
+    assert result.measurement_for(0) == 0, "the precise measurement should win"
+
+
+def test_a_per_pair_determinant_of_the_wrong_shape_is_rejected():
+    with pytest.raises(ValueError, match="expected"):
+        association_cost(np.zeros((2, 3)), np.zeros((2, 4)))
 
 
 def test_the_cost_is_negative_when_the_uncertainty_ellipse_is_small():
@@ -355,7 +385,7 @@ def test_the_cost_is_negative_when_the_uncertainty_ellipse_is_small():
     "nis, log_determinants, message",
     [
         (np.zeros(3), np.zeros(3), "must be 2-D"),
-        (np.zeros((2, 2)), np.zeros((2, 2)), "must be 1-D"),
+        (np.zeros((2, 2)), np.zeros((2, 2, 2)), "must be 1-D or 2-D"),
         (np.zeros((3, 2)), np.zeros(2), "entries for 3 tracks"),
         (np.full((1, 1), np.inf), np.zeros(1), "nis_values must be finite"),
         (np.zeros((1, 1)), np.array([np.nan]), "singular S is a bug"),

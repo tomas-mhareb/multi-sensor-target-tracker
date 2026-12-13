@@ -21,11 +21,21 @@ route. They are marked so the reader does not have to work out which is which.
 
 **The log_determinants column (V0.7).** ADR-018 separates the gating statistic from
 the quantity minimised: gating stays on the NIS, while the cost is ``nis + ln|S|``. The
-file records ``ln|S|`` per track rather than a cost matrix, because that is the physical
-input -- the determinant of a track's own innovation covariance -- so a replay exercises
-``association_cost`` and ``associate`` together rather than only the solver. Cases
-predating V0.7 carry all-zero determinants, which makes the cost identically the NIS and
-leaves every value they already recorded unchanged.
+file records ``ln|S|`` rather than a cost matrix, because that is the physical input --
+the determinant of an innovation covariance -- so a replay exercises ``association_cost``
+and ``associate`` together rather than only the solver. Cases predating V0.7 carry
+all-zero determinants, which makes the cost identically the NIS and leaves every value
+they already recorded unchanged.
+
+The column holds **either** ``tracks`` values, one per track and broadcast along the
+row, **or** ``tracks * measurements`` values in row-major order, one per pair. A reader
+tells them apart by counting, and the two readings coincide wherever they are ambiguous.
+Both exist because which one is correct depends on the sensor: a fixed ``R`` makes
+``S = H P H' + R`` a property of the track alone, while ADR-004's converted radar
+measurement has ``|R_xy| = r^2 sigma_r^2 sigma_theta^2`` and therefore varies along the
+row. On ``F_false_alarms``, where clutter is uniform in range, the measured spread in
+``ln|R|`` is 19.447 against a gate of 18.421 -- so per-pair is not a refinement here, it
+is the only correct reading.
 
 Usage:
     python scripts/generate_association_golden_vectors.py
@@ -72,8 +82,18 @@ def has_unique_optimum(cost: np.ndarray) -> bool:
     return sum(1 for t in totals if t == best) == 1
 
 
+# sigma_r = 2 m and sigma_theta = 1 degree, the radar shipped in every scenario.
+# |R_xy| = r^2 sigma_r^2 sigma_theta^2, so ln|R| = 2 ln r + ln(sigma_r^2 sigma_theta^2).
+RADAR_LOG_FACTOR = float(np.log(2.0**2 * np.radians(1.0) ** 2))
+
+
+def radar_log_determinant(range_m: float) -> float:
+    """``ln|R_xy|`` for a converted radar measurement at this range."""
+    return 2.0 * float(np.log(range_m)) + RADAR_LOG_FACTOR
+
+
 def cases() -> list[tuple[str, np.ndarray, float, np.ndarray]]:
-    """(name, nis matrix, gate threshold, ln|S| per track)."""
+    """(name, nis matrix, gate threshold, ln|S| per track or per pair)."""
     gate = gate_threshold()
     rng = np.random.default_rng(SEED)
     # Pre-V0.7 cases, all with ln|S| = 0 so that cost == nis and every recorded value
@@ -195,6 +215,64 @@ def cases() -> list[tuple[str, np.ndarray, float, np.ndarray]]:
             np.array([float(np.log(1e6))]),
         ),
     ]
+    # ------------------------------------------- per-pair determinants
+    #
+    # Three measurements at 10 m, 300 m and 900 m, which is the range spread
+    # F_false_alarms actually produces: clutter is uniform across the radar's reach.
+    # ln|R| alone then spans 9.0 units, so a per-track reading of this case would be
+    # wrong by more than the gate.
+    near = radar_log_determinant(10.0)
+    middle = radar_log_determinant(300.0)
+    far = radar_log_determinant(900.0)
+    with_costs.extend(
+        [
+            (
+                "per_pair_range_spread",
+                np.array([[1.0, 1.2, 1.1], [2.0, 0.9, 1.3]]),
+                gate,
+                np.array([[near, middle, far], [near + 1.0, middle + 1.0, far + 1.0]]),
+            ),
+            # Identical NIS on both measurements, so only the measurement's own
+            # precision can decide. The near one is 9.0 units cheaper and must win.
+            (
+                "per_pair_prefers_the_precise_measurement",
+                np.array([[2.0, 2.0]]),
+                gate,
+                np.array([[near, far]]),
+            ),
+            # A mature track and a fresh one, each seeing a near and a far measurement:
+            # the per-track and per-pair terms pull in different directions, which is
+            # the situation the engine is actually in on every scan of F.
+            (
+                "per_pair_and_per_track_together",
+                np.array([[6.0, 0.4], [0.5, 5.0]]),
+                gate,
+                np.array(
+                    [
+                        [np.log(4.0 * 4.0) + near, np.log(4.0 * 4.0) + far],
+                        [np.log(400.0 * 400.0) + near, np.log(400.0 * 400.0) + far],
+                    ]
+                ),
+            ),
+        ]
+    )
+    for index in range(3):
+        rows = int(rng.integers(2, 5))
+        columns = int(rng.integers(2, 5))
+        with_costs.append(
+            (
+                f"random_per_pair_{index}",
+                rng.uniform(0.0, 12.0, size=(rows, columns)),
+                gate,
+                np.array(
+                    [
+                        [radar_log_determinant(r) for r in rng.uniform(20.0, 950.0, size=columns)]
+                        for _ in range(rows)
+                    ]
+                ),
+            )
+        )
+
     # Random determinants over the range a real track spans, from a tight mature
     # covariance to a fresh one, at sizes a reader cannot check by hand.
     for index in range(6):
@@ -246,8 +324,12 @@ def main() -> None:
                     # Row-major, semicolon separated: one cell keeps the schema flat
                     # and the file readable, and the shape columns say how to fold it.
                     ";".join(f"{v:.{PRECISION}g}" for v in nis.reshape(-1)),
-                    # One per track, in track order: S depends on the track alone.
-                    ";".join(f"{v:.{PRECISION}g}" for v in log_determinants),
+                    # Either one per track in track order, or one per pair in
+                    # row-major order. A reader folds by counting; see the module
+                    # docstring for why both forms exist.
+                    ";".join(
+                        f"{v:.{PRECISION}g}" for v in np.asarray(log_determinants).reshape(-1)
+                    ),
                     f"{result.total_cost:.{PRECISION}g}",
                     len(result.pairs),
                     int(unique),
@@ -266,8 +348,9 @@ def main() -> None:
         if nis.size and has_unique_optimum(association_cost(nis, log_determinants))
     )
     priced = sum(1 for _, _, _, ld in cases() if np.any(ld != 0.0))
+    per_pair = sum(1 for _, _, _, ld in cases() if np.asarray(ld).ndim == 2)
     print(f"  unique optimum : {unique_count} (pairings compared for these)")
-    print(f"  priced by ln|S|: {priced}")
+    print(f"  priced by ln|S|: {priced}, of which per-pair: {per_pair}")
     print(f"  gate threshold : {gate_threshold():.6f}")
 
     # A generator that cannot reproduce its own output is not a reference.

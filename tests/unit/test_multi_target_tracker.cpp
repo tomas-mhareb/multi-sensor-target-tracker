@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <map>
+#include <random>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -33,7 +34,11 @@ Measurement radar_at(const long long meas_id, const double t_s, const double x, 
     measurement.value_names = {"range_m", "bearing_rad"};
     measurement.values = {std::hypot(x, y), std::atan2(y, x)};
     Eigen::MatrixXd covariance(2, 2);
-    const double bearing_sigma = 1.0 * M_PI / 180.0;
+    // std::acos(-1.0) rather than M_PI, which is POSIX and not guaranteed under
+    // -std=c++17 -Wpedantic. It happens to be available through libstdc++ today; the
+    // first Linux build of this project failed on a compiler assumption of exactly
+    // this kind, so the standard spelling is cheap insurance.
+    const double bearing_sigma = std::acos(-1.0) / 180.0;
     covariance << 4.0, 0.0, 0.0, bearing_sigma * bearing_sigma;
     measurement.covariance = covariance;
     return measurement;
@@ -600,4 +605,141 @@ TEST(MultiTargetTrackerLifecycle, EveryRecordCarriesAStatus) {
                     record.status == "deleted")
             << record.status;
     }
+}
+
+// ------------------------------- track identity through clutter (V0.7, ADR-018)
+
+namespace {
+
+/// One target crossing a cluttered field, as a stream of radar measurements.
+///
+/// A miniature F_false_alarms: a constant-velocity target at about 300 m, plus four
+/// uniformly scattered false returns per scan across the radar's whole reach. The
+/// range spread is the point. ADR-004's converted measurement has
+/// `|R_xy| = r^2 sigma_r^2 sigma_theta^2`, so clutter at 20 m and clutter at 950 m
+/// differ in `ln|R|` by nearly eight units -- which is why the tracker charges `ln|S|`
+/// per pair and not per track.
+/// Uniform on [low, high), drawn straight from the engine.
+///
+/// **Not std::uniform_real_distribution, deliberately.** The standard fixes
+/// std::mt19937's output sequence exactly, but leaves every distribution's algorithm
+/// to the library, and libstdc++ and libc++ differ. With the standard distributions
+/// this test would build one clutter field on macOS and a different one on the GCC
+/// runner, so a result verified locally would say nothing about the CI run. Drawing
+/// from the engine directly makes the scenario the same everywhere.
+double portable_uniform(std::mt19937& generator, const double low, const double high) {
+    const double unit = (static_cast<double>(generator()) + 0.5) / 4294967296.0;
+    return low + (high - low) * unit;
+}
+
+/// Zero-mean Gaussian by Box-Muller, for the same reason. std::log and std::cos may
+/// differ in the last place between C libraries, which perturbs the noise by an ulp;
+/// the standard distribution would replace the whole sequence.
+double portable_normal(std::mt19937& generator, const double sigma) {
+    const double radius = std::sqrt(-2.0 * std::log(portable_uniform(generator, 0.0, 1.0)));
+    const double angle = 2.0 * std::acos(-1.0) * portable_uniform(generator, 0.0, 1.0);
+    return sigma * radius * std::cos(angle);
+}
+
+std::vector<Measurement> cluttered_target_stream(const unsigned seed) {
+    std::vector<Measurement> stream;
+    std::mt19937 generator(seed);
+
+    long long meas_id = 0;
+    for (int scan = 0; scan < 600; ++scan) {
+        const double t_s = 0.1 * scan;
+        // The target: due north of the sensor at 300 m, tracking east at 10 m/s.
+        const double x = 10.0 * t_s + portable_normal(generator, 2.0);
+        const double y = 300.0 + portable_normal(generator, 2.0);
+        stream.push_back(radar_at(meas_id++, t_s, x, y));
+        for (int false_return = 0; false_return < 4; ++false_return) {
+            const double clutter_x = portable_uniform(generator, -950.0, 950.0);
+            const double clutter_y = portable_uniform(generator, 20.0, 950.0);
+            stream.push_back(radar_at(meas_id++, t_s, clutter_x, clutter_y));
+        }
+    }
+    return stream;
+}
+
+} // namespace
+
+/// Longest time any single confirmed identity held, over one cluttered run.
+double longest_confirmed_span_s(const unsigned seed, const double gate_probability) {
+    MultiTargetTrackerConfig config;
+    config.gate_probability = gate_probability;
+    MultiTargetTracker tracker(config, origin_sensor());
+
+    std::map<int, std::pair<double, double>> span;
+    for (const auto& scan : group_into_scans(cluttered_target_stream(seed))) {
+        for (const auto& record : tracker.process_scan(scan)) {
+            if (record.status != "confirmed" || record.kind == "delete") {
+                continue;
+            }
+            const auto found = span.find(record.track_id);
+            if (found == span.end()) {
+                span[record.track_id] = {record.t_s, record.t_s};
+            } else {
+                found->second.second = record.t_s;
+            }
+        }
+    }
+    double longest = 0.0;
+    for (const auto& entry : span) {
+        longest = std::max(longest, entry.second.second - entry.second.first);
+    }
+    return longest;
+}
+
+TEST(MultiTargetTracker, OneTargetInClutterKeepsItsIdentityAcrossFortyClutterFields) {
+    // ADR-017's defect at the level it was found. A measurement rejected by a mature
+    // track initiates a fresh one, and under the NIS cost the newcomer -- carrying the
+    // full 20 m/s velocity prior, so wide enough to make any innovation look small --
+    // takes the mature track's own detections until the mature track is deleted after
+    // K misses. The target then continues under a new identity.
+    //
+    // **Forty fields, not one, and the reason is measured.** A single seed was tried
+    // first and proved nothing: with one clutter field the handover happened under the
+    // old cost, and with a second it did not happen under either, so the test passed
+    // with the fix removed. Whether a handover occurs depends on where the clutter and
+    // the occasional large target error happen to fall. Across seeds 1-40 at gate 0.99:
+    //
+    //     V0.6, cost = nis           13 of 40 fields lose the target's identity
+    //     V0.7, cost = nis + ln|S|    1 of 40
+    //
+    // **The one that remains is a different defect, and is recorded rather than hidden.**
+    // Seed 38 hands over at exactly 30.0 s under both costs. Measured: at 29.7 s the
+    // target's own detection lands 13.97 in NIS from the confirmed track, outside the
+    // gate, and initiates a tentative track sitting on the target. At 29.8 s the next
+    // detection is noisy toward it: NIS 0.82 for the one-scan-old tentative track,
+    // 3.88 for the confirmed one. After a single 0.1 s scan the newcomer's ln|S|
+    // penalty is only 1.58, smaller than that 3.06 gap, so it wins by either cost --
+    // and by the likelihood it is not even wrong. What neither cost prices is that a
+    // track one scan old is far less likely to exist than one confirmed on hundreds of
+    // detections. That is a track-existence term, not an association cost; see ADR-018.
+    //
+    // A field counts as lost when no single identity holds the target for 55 of its
+    // 59.9 s. The allowance of three sits between the two measurements with room on
+    // both sides: removing ln|S| produces thirteen, and a change elsewhere that flips
+    // one or two borderline fields should not be mistaken for this defect returning.
+    //
+    // The gate is 0.99 deliberately. At the shipped 0.9999 almost nothing is rejected,
+    // so a competitor is almost never created, and the defect barely shows -- which is
+    // precisely why V0.5 had to widen the gate in the first place.
+    constexpr double kHeldThreshold_s = 55.0;
+    constexpr int kAllowedLosses = 3;
+
+    std::vector<unsigned> lost;
+    for (unsigned seed = 1; seed <= 40; ++seed) {
+        if (longest_confirmed_span_s(seed, 0.99) < kHeldThreshold_s) {
+            lost.push_back(seed);
+        }
+    }
+
+    std::string seeds;
+    for (const unsigned seed : lost) {
+        seeds += " " + std::to_string(seed);
+    }
+    EXPECT_LE(static_cast<int>(lost.size()), kAllowedLosses)
+        << lost.size() << " of 40 clutter fields lost the target's identity (seeds:" << seeds
+        << "). Removing ln|S| from the association cost produces 13; with it, 1.";
 }

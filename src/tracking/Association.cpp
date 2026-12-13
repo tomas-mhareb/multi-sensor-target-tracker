@@ -19,11 +19,20 @@ double gate_threshold(const double probability) {
 }
 
 Eigen::MatrixXd association_cost(const Eigen::MatrixXd& nis_values,
-                                 const Eigen::VectorXd& log_determinants) {
-    if (log_determinants.size() != nis_values.rows()) {
+                                 const Eigen::MatrixXd& log_determinants) {
+    if (log_determinants.rows() != nis_values.rows()) {
         throw std::invalid_argument("log_determinants has " +
-                                    std::to_string(log_determinants.size()) + " entries for " +
+                                    std::to_string(log_determinants.rows()) + " rows for " +
                                     std::to_string(nis_values.rows()) + " tracks");
+    }
+    // One column is the per-track form, broadcast along each row. An Eigen::VectorXd
+    // converts to exactly that, so the textbook call site needs no ceremony.
+    const bool per_track = log_determinants.cols() == 1;
+    if (!per_track && log_determinants.cols() != nis_values.cols()) {
+        throw std::invalid_argument(
+            "log_determinants is " + std::to_string(log_determinants.rows()) + "x" +
+            std::to_string(log_determinants.cols()) + ", expected one column per track or " +
+            std::to_string(nis_values.rows()) + "x" + std::to_string(nis_values.cols()));
     }
     if (!nis_values.allFinite()) {
         throw std::invalid_argument("nis_values must be finite");
@@ -34,10 +43,10 @@ Eigen::MatrixXd association_cost(const Eigen::MatrixXd& nis_values,
     if (nis_values.size() == 0) {
         return nis_values;
     }
-    // Broadcast down the columns: S belongs to the track, so the penalty is constant
-    // along a row. That is what lets it break a tie between two tracks and cancel
-    // between two measurements of one track.
-    return nis_values.colwise() + log_determinants;
+    if (per_track) {
+        return nis_values.colwise() + log_determinants.col(0);
+    }
+    return nis_values + log_determinants;
 }
 
 GatedCosts gated_cost_matrix(const Eigen::MatrixXd& nis_values, const double threshold,

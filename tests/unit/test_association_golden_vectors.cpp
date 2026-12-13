@@ -83,13 +83,34 @@ Eigen::MatrixXd matrix_of(const std::map<std::string, std::string>& row) {
     return matrix;
 }
 
-Eigen::VectorXd log_determinants_of(const std::map<std::string, std::string>& row) {
+/// Per track or per pair, folded by counting.
+///
+/// The column holds either `tracks` values or `tracks * measurements` of them; see the
+/// generator's docstring for why both forms exist. Where the two readings are ambiguous
+/// -- a single measurement, or a single track with one measurement -- they coincide, so
+/// counting suffices. A single column is the per-track form as association_cost reads
+/// it, so no separate flag has to be carried around.
+Eigen::MatrixXd log_determinants_of(const std::map<std::string, std::string>& row) {
     const auto rows = static_cast<Eigen::Index>(Csv::number(row, "tracks"));
+    const auto columns = static_cast<Eigen::Index>(Csv::number(row, "measurements"));
     const std::vector<double> values = split_numbers(Csv::text(row, "log_determinants"));
-    EXPECT_EQ(values.size(), static_cast<std::size_t>(rows)) << "case " << Csv::text(row, "case");
-    Eigen::VectorXd determinants(rows);
+
+    if (values.size() == static_cast<std::size_t>(rows)) {
+        Eigen::MatrixXd determinants(rows, 1);
+        for (Eigen::Index r = 0; r < rows; ++r) {
+            determinants(r, 0) = values[static_cast<std::size_t>(r)];
+        }
+        return determinants;
+    }
+
+    EXPECT_EQ(values.size(), static_cast<std::size_t>(rows * columns))
+        << "case " << Csv::text(row, "case") << ": expected " << rows << " or "
+        << rows * columns << " determinants";
+    Eigen::MatrixXd determinants(rows, columns);
     for (Eigen::Index r = 0; r < rows; ++r) {
-        determinants(r) = values[static_cast<std::size_t>(r)];
+        for (Eigen::Index c = 0; c < columns; ++c) {
+            determinants(r, c) = values[static_cast<std::size_t>(r * columns + c)];
+        }
     }
     return determinants;
 }
