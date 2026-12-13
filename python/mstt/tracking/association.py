@@ -47,6 +47,61 @@ UNASSIGNED = -1
 """Sentinel for a track or measurement that received no partner."""
 
 
+def association_cost(nis_values: np.ndarray, log_determinants: np.ndarray) -> np.ndarray:
+    """Negative log-likelihood cost of every track-measurement pairing (V0.7).
+
+    .. math::
+
+        \\text{cost}_{ij} = \\nu_{ij}^{\\top} S_i^{-1} \\nu_{ij} + \\ln |S_i|
+
+    **Why the second term exists.** Minimising the NIS alone -- V0.5's choice, recorded
+    in ADR-015 -- compares Mahalanobis distances measured with different rulers. A
+    freshly initiated track carries the full velocity prior, so its ``S`` is wide and
+    its NIS is small *however wrong its prediction*, and global nearest neighbour hands
+    it the measurement. ADR-017 measured the consequence: the newcomer confirms on
+    detections belonging to a mature track, which then starves and is deleted.
+
+    Under a Gaussian likelihood the quantity to minimise is
+    :math:`-\\ln p = \\tfrac12 \\nu' S^{-1} \\nu + \\tfrac12 \\ln|S| + \\ln 2\\pi`. The
+    constant is identical for every pair, so it shifts every assignment's total by the
+    same amount and cannot change which is cheapest; dropping it and scaling by two
+    gives the expression above. The ``ln|S|`` term charges a track for the area of its
+    own uncertainty ellipse, which is exactly the advantage the NIS handed out free.
+
+    Args:
+        nis_values: ``(tracks, measurements)`` squared Mahalanobis distances.
+        log_determinants: ``(tracks,)`` values of ``ln|S|``, one per track. ``S``
+            depends on the track and not on the measurement, so this is a per-row
+            penalty, and that is the whole reason the term can break a tie between
+            two tracks competing for one measurement.
+
+    Returns:
+        ``(tracks, measurements)`` costs. **Not** necessarily non-negative: ``ln|S|``
+        is negative whenever the uncertainty ellipse is smaller than one squared unit
+        of area, which is why :func:`gated_cost_matrix` may not assume a sign.
+
+    Raises:
+        ValueError: if the shapes disagree, or either input is not finite.
+    """
+    nis_values = np.asarray(nis_values, dtype=np.float64)
+    log_determinants = np.asarray(log_determinants, dtype=np.float64)
+    if nis_values.ndim != 2:
+        raise ValueError(f"nis_values must be 2-D, got shape {nis_values.shape}")
+    if log_determinants.ndim != 1:
+        raise ValueError(f"log_determinants must be 1-D, got shape {log_determinants.shape}")
+    if log_determinants.shape[0] != nis_values.shape[0]:
+        raise ValueError(
+            f"log_determinants has {log_determinants.shape[0]} entries for "
+            f"{nis_values.shape[0]} tracks"
+        )
+    if not np.all(np.isfinite(nis_values)):
+        raise ValueError("nis_values must be finite")
+    if not np.all(np.isfinite(log_determinants)):
+        raise ValueError("log_determinants must be finite; a singular S is a bug")
+
+    return nis_values + log_determinants[:, np.newaxis]
+
+
 def gate_threshold(probability: float = DEFAULT_GATE_PROBABILITY, dof: int = GATE_DOF) -> float:
     """The squared Mahalanobis distance a measurement must fall under to be admissible.
 
@@ -88,13 +143,21 @@ class Assignment:
 
 
 def gated_cost_matrix(
-    nis_values: np.ndarray, threshold: float | None = None
+    nis_values: np.ndarray,
+    threshold: float | None = None,
+    cost_values: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Turn a table of NIS values into a cost matrix plus an admissibility mask.
 
     Args:
-        nis_values: ``(tracks, measurements)`` squared Mahalanobis distances.
+        nis_values: ``(tracks, measurements)`` squared Mahalanobis distances. **Gating
+            is on this and only this.** The gate is a chi-squared test on the NIS, so
+            adding anything to the statistic would invalidate the distribution the
+            threshold came from.
         threshold: Gate. Defaults to :func:`gate_threshold`.
+        cost_values: ``(tracks, measurements)`` quantity to minimise, if it differs
+            from the gating statistic -- see :func:`association_cost`. Defaults to
+            ``nis_values``, which is what V0.5 and V0.6 did.
 
     Returns:
         ``(cost, admissible)``. ``cost`` is ``nis_values`` with inadmissible entries
@@ -105,30 +168,71 @@ def gated_cost_matrix(
         afterwards.
 
     Note:
-        The sentinel is scaled by the matrix's size rather than fixed, and the margin
-        is load-bearing. It is tempting to argue that any value above the gate
-        suffices, since swapping a sentinel for an admissible pair reduces the total.
-        **That argument is wrong**: it compares one position at a time, where two
-        assignments differ in several at once.
+        The sentinel is derived from the matrix rather than fixed, and the margin is
+        load-bearing. It is tempting to argue that any value above the gate suffices,
+        since swapping a sentinel for an admissible pair reduces the total. **That
+        argument is wrong**: it compares one position at a time, where two assignments
+        differ in several at once.
 
         A counterexample found by brute force, kept as the golden case
         "sentinel_pressure": with a gate of 9.2103 and a sentinel of 10.21, the solver
         abandons a track that has a perfectly admissible measurement at 8.13, because
         dropping it buys two cheaper pairs elsewhere for a lower total. The track is
-        lost to arithmetic rather than to the gate. Scaled by the matrix size, no
-        combination of admissible pairs can outweigh a single inadmissible one, and
-        every track that *can* be paired *is*.
+        lost to arithmetic rather than to the gate.
+
+        **The margin, derived.** The solver fills every row, so every assignment
+        selects exactly ``k = min(rows, columns)`` entries; an assignment using ``s``
+        of them on sentinels costs at most ``s * sentinel + (k - s) * c_max`` and at
+        least ``s * sentinel + (k - s) * c_min``, where ``c_max`` and ``c_min`` bound
+        the *admissible* costs. Requiring an assignment with ``s`` sentinels to beat
+        every assignment with ``s + 1``, for every ``s``, reduces to
+
+            sentinel > k * (c_max - c_min) + c_min
+
+        which ``max(c_max, 0) + (k + 1) * span + 1`` satisfies for any finite cost
+        matrix, since ``span >= c_max - c_min`` and ``c_min <= max(c_max, 0)``.
+
+        **Why this replaced V0.5's formula.** That one was ``threshold * (k + 1) + 1``,
+        which used the gate as an upper bound on admissible costs. Correct while cost
+        and gating statistic were the same quantity; wrong the moment they are not,
+        because the threshold bounds the NIS and says nothing whatever about
+        ``nis + ln|S|``. Keeping ``threshold`` as a floor under ``span`` costs nothing
+        -- the sentinel need only be large enough -- and makes the two formulas agree
+        exactly when cost is the NIS, which is why V0.5's golden vectors still hold.
     """
     nis_values = np.asarray(nis_values, dtype=np.float64)
     if nis_values.ndim != 2:
         raise ValueError(f"nis_values must be 2-D, got shape {nis_values.shape}")
     if threshold is None:
         threshold = gate_threshold()
+    if cost_values is None:
+        cost_values = nis_values
+    else:
+        cost_values = np.asarray(cost_values, dtype=np.float64)
+        if cost_values.shape != nis_values.shape:
+            raise ValueError(
+                f"cost_values has shape {cost_values.shape}, expected "
+                f"{nis_values.shape} to match nis_values"
+            )
+        if not np.all(np.isfinite(cost_values)):
+            raise ValueError("cost_values must be finite; see solve_assignment")
 
     admissible = nis_values <= threshold
     rows, columns = nis_values.shape
-    sentinel = threshold * (min(rows, columns) + 1.0) + 1.0
-    return np.where(admissible, nis_values, sentinel), admissible
+    k = min(rows, columns)
+    if admissible.any():
+        admissible_costs = cost_values[admissible]
+        c_max = float(admissible_costs.max())
+        c_min = float(admissible_costs.min())
+    else:
+        # Nothing to bound. The value is then irrelevant to the outcome -- every entry
+        # is a sentinel and every assignment ties -- but it must still be a definite
+        # number, and zero reproduces V0.5's formula exactly.
+        c_max = 0.0
+        c_min = 0.0
+    span = max(c_max - c_min, threshold)
+    sentinel = max(c_max, 0.0) + (k + 1.0) * span + 1.0
+    return np.where(admissible, cost_values, sentinel), admissible
 
 
 def solve_assignment(cost: np.ndarray) -> tuple[np.ndarray, float]:
@@ -243,22 +347,31 @@ def solve_assignment(cost: np.ndarray) -> tuple[np.ndarray, float]:
     return assignment, total
 
 
-def associate(nis_values: np.ndarray, threshold: float | None = None) -> Assignment:
+def associate(
+    nis_values: np.ndarray,
+    threshold: float | None = None,
+    cost_values: np.ndarray | None = None,
+) -> Assignment:
     """Gate, then globally assign.
 
     Args:
-        nis_values: ``(tracks, measurements)`` squared Mahalanobis distances.
+        nis_values: ``(tracks, measurements)`` squared Mahalanobis distances. The
+            gating statistic, and nothing else gates.
         threshold: Gate. Defaults to :func:`gate_threshold`.
+        cost_values: What to minimise, when it differs from the gating statistic.
+            Defaults to ``nis_values``. Pass :func:`association_cost` to price a
+            track's own uncertainty into the bid -- ADR-017 and ADR-018.
 
     Returns:
-        The :class:`Assignment`. Pairs whose cost exceeded the gate are dropped even
+        The :class:`Assignment`. Pairs whose NIS exceeded the gate are dropped even
         though the solver placed them -- the solver must assign every row it can, and
-        a pair it was forced into is not evidence of anything.
+        a pair it was forced into is not evidence of anything. ``total_cost`` sums the
+        quantity minimised, so it is the cost and not the NIS when the two differ.
     """
     nis_values = np.asarray(nis_values, dtype=np.float64)
     if threshold is None:
         threshold = gate_threshold()
-    cost, admissible = gated_cost_matrix(nis_values, threshold)
+    cost, admissible = gated_cost_matrix(nis_values, threshold, cost_values)
     assignment, _ = solve_assignment(cost)
 
     pairs: list[tuple[int, int]] = []
@@ -277,5 +390,5 @@ def associate(nis_values: np.ndarray, threshold: float | None = None) -> Assignm
         unassigned_measurements=tuple(
             j for j in range(nis_values.shape[1]) if j not in taken_measurements
         ),
-        total_cost=float(sum(nis_values[t, m] for t, m in pairs)),
+        total_cost=float(sum(cost[t, m] for t, m in pairs)),
     )
