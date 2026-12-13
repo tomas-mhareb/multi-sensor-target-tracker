@@ -100,7 +100,7 @@ TEST(AssociationGoldenVectors, TheFileCoversBothTheUniqueAndTheTiedCase) {
 
 TEST(AssociationGoldenVectors, TotalCostMatchesTheReference) {
     for (const auto& row : golden().rows()) {
-        const std::string& name = Csv::text(row, "case");
+        const std::string name = Csv::text(row, "case");
         const auto result = associate(matrix_of(row), Csv::number(row, "gate_threshold"));
 
         EXPECT_NEAR(result.total_cost, Csv::number(row, "total_cost"), kCrossLanguageTolerance)
@@ -113,7 +113,7 @@ TEST(AssociationGoldenVectors, PairCountMatchesTheReference) {
     // single constant and every admissible cost is below it, so a total decomposes
     // uniquely into admissible costs plus a fixed number of sentinels.
     for (const auto& row : golden().rows()) {
-        const std::string& name = Csv::text(row, "case");
+        const std::string name = Csv::text(row, "case");
         const auto result = associate(matrix_of(row), Csv::number(row, "gate_threshold"));
 
         EXPECT_EQ(result.pairs.size(), static_cast<std::size_t>(Csv::number(row, "pair_count")))
@@ -129,7 +129,7 @@ TEST(AssociationGoldenVectors, TheExactPairingMatchesWhereTheOptimumIsUnique) {
         if (Csv::number(row, "unique_optimum") < 0.5) {
             continue;
         }
-        const std::string& name = Csv::text(row, "case");
+        const std::string name = Csv::text(row, "case");
         const auto result = associate(matrix_of(row), Csv::number(row, "gate_threshold"));
 
         EXPECT_EQ(result.pairs, split_pairs(Csv::text(row, "pairs"))) << "case " << name;
