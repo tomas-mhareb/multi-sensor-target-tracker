@@ -29,12 +29,14 @@ import numpy as np
 
 from mstt.io.measurement_jsonl import FALSE_ALARM_TARGET_ID, read_measurements_jsonl
 from mstt.io.track_jsonl import TrackEstimate, read_tracks_jsonl
+from mstt.io.tracker_config import TrackerConfig, read_tracker_config
 from mstt.tracking.association import UNASSIGNED, solve_assignment
 from mstt.tracking.kalman import (
     NEES_DOF,
     NIS_DOF_POSITION,
     chi_squared_interval,
     chi_squared_two_dof_interval,
+    chi_squared_two_dof_truncated_moments,
     normalized_estimation_error_squared,
 )
 from mstt.tracking.radar_model import convert_radar_measurement
@@ -97,17 +99,37 @@ class ConsistencyMetrics:
 
     samples: int
     degrees_of_freedom: int
+    gate_probability: float | None
+    """The gate the run was tracked with, or ``None`` if the NIS was not gated.
+
+    Recorded because every other figure here depends on it: a gate truncates the
+    distribution being measured, so both the expected mean and its standard error are
+    the truncated ones. Reporting the statistics without saying which gate produced
+    them would make two runs look comparable when they are not.
+    """
     mean_nis: float
     expected_mean_nis: float
-    mean_nis_standard_error: float
-    """Standard error of the mean NIS, ``sqrt(2 * dof / n)``.
+    """The mean a perfectly consistent filter would report **under this gate**.
 
-    A chi-squared variable with k degrees of freedom has variance 2k, so the mean of n
-    samples has standard error ``sqrt(2k/n)``. Reported because a measured mean of 1.87
-    against an expected 2.0 looks like a discrepancy and usually is not: judging it
-    requires knowing how far it should wander. Eyeballing a statistic without its
-    standard error is how a correct filter gets retuned into an incorrect one -- the
-    same mistake V0.2 avoided with scenario E's detection rate.
+    Not ``2.0`` whenever a gate is in force. A validation gate accepts a measurement
+    only when its NIS is below ``-2 ln(1 - p)``, so the large innovations are not
+    merely absent from the average: they were rejected by the mechanism being
+    measured. At ``p = 0.99`` a perfect filter reports 1.906966, not 2.0. Judging it
+    against 2.0 reports a defect that is purely an artefact of gating.
+    """
+    mean_nis_standard_error: float
+    """Standard error of the mean NIS, ``sqrt(variance / n)``.
+
+    Ungated, a chi-squared variable with k degrees of freedom has variance 2k, so the
+    mean of n samples has standard error ``sqrt(2k/n)``. Under a gate the variance is
+    the truncated one and is *smaller* -- 3.134472 rather than 4 at ``p = 0.99`` --
+    so using the nominal figure would understate how far a measured mean has strayed.
+
+    Reported because a measured mean of 1.87 against an expected 2.0 looks like a
+    discrepancy and usually is not: judging it requires knowing how far it should
+    wander. Eyeballing a statistic without its standard error is how a correct filter
+    gets retuned into an incorrect one -- the same mistake V0.2 avoided with scenario
+    E's detection rate.
     """
     mean_nis_deviation_se: float
     """Signed deviation of the mean from its expectation, in standard errors."""
@@ -154,6 +176,7 @@ def assign_tracks_to_targets(
     estimates: Sequence[TrackEstimate],
     target_ids: Iterable[int],
     truth: dict[tuple[int, float], np.ndarray] | None = None,
+    confirmed_only: bool = True,
 ) -> dict[int, int]:
     """Map each ``track_id`` to the ``target_id`` it is scored against.
 
@@ -170,32 +193,53 @@ def assign_tracks_to_targets(
     failure -- two tracks claiming one target, and a flattering RMSE from a mapping
     nobody checked.
 
+    **Only confirmed tracks are candidates (V0.6).** A tentative track is one the
+    tracker had not committed to, and on ``F_false_alarms`` 2418 are initiated and
+    2408 deleted; letting them compete for a target would hand the assignment to
+    whichever piece of clutter happened to sit nearest.
+
+    **Unequal counts are allowed, and the leftovers are returned to the caller by
+    omission.** Until V0.6 this function refused them, on the grounds that scoring the
+    remainder would quietly report on a subset. That refusal assumed a tracker whose
+    track count matched the target count by construction, which is exactly what track
+    management stopped being true: a run now routinely ends with more confirmed tracks
+    than targets, because a track can be dropped and the target picked up again under
+    a new identity. Refusing would have left the scenarios this version exists to
+    handle as the only ones that cannot be scored.
+
+    The subset problem is real and is answered by reporting it rather than by
+    refusing: ``evaluate_run`` records how many confirmed tracks went unassigned and
+    what fraction of the run the assigned ones cover. Counting them *as* continuity
+    and false-track metrics is still SYS-012 at V0.8.
+
     Args:
         estimates: The tracker's output.
         target_ids: Every target in the truth file.
         truth: Required when there is more than one of either. Omitting it for the
             one-to-one case keeps every V0.3 and V0.4 call site working unchanged.
+        confirmed_only: Restrict candidates to confirmed tracks. Set false only to
+            characterise the tentative population deliberately.
+
+    Returns:
+        ``track_id -> target_id`` for each track that was assigned. A confirmed track
+        with no target left to claim is absent from the mapping.
 
     Raises:
-        ValueError: If the counts differ, if truth is needed and absent, or if a
-            track and a target share no sample and so cannot be compared.
+        ValueError: If there are no candidate tracks, if truth is needed and absent,
+            or if a track and a target share no sample and so cannot be compared.
     """
-    track_ids = sorted({estimate.track_id for estimate in estimates})
+    candidates = [e for e in estimates if e.is_confirmed] if confirmed_only else list(estimates)
+    track_ids = sorted({estimate.track_id for estimate in candidates})
     targets = sorted(set(target_ids))
+
+    if not track_ids:
+        raise ValueError(
+            "no confirmed tracks to assign" if confirmed_only else "no tracks to assign"
+        )
 
     if len(track_ids) == 1 and len(targets) == 1:
         return {track_ids[0]: targets[0]}
 
-    if len(track_ids) != len(targets):
-        # Unequal counts mean a missed or spurious track, and scoring the remainder
-        # would quietly report on a subset. Counting those is track continuity and
-        # false-track rate -- SYS-012 at V0.8, which needs the track management of
-        # V0.6 before either number means anything.
-        raise ValueError(
-            f"cannot assign {len(track_ids)} track(s) to {len(targets)} target(s): the "
-            "counts must match. Unequal counts are track continuity and false-track "
-            "rate, which are SYS-012 at V0.8."
-        )
     if truth is None:
         raise ValueError(
             "truth is required to assign more than one track; without it there is "
@@ -203,7 +247,7 @@ def assign_tracks_to_targets(
         )
 
     by_track: dict[int, list[TrackEstimate]] = {}
-    for estimate in estimates:
+    for estimate in candidates:
         by_track.setdefault(estimate.track_id, []).append(estimate)
 
     cost = np.zeros((len(track_ids), len(targets)))
@@ -242,6 +286,10 @@ def error_metrics(
 ) -> ErrorMetrics:
     """Position and velocity accuracy over the estimates at or after ``since_s``.
 
+    Estimates belonging to a track the assignment left out are skipped -- see
+    :func:`assign_tracks_to_targets` for why a run may now hold more confirmed tracks
+    than targets, and ``evaluate_run`` for where that count is reported.
+
     Raises:
         ValueError: If any estimate has no matching truth row. A missing match means
             the two files describe different runs, and silently scoring the overlap
@@ -250,6 +298,16 @@ def error_metrics(
     errors = []
     for estimate in estimates:
         if estimate.t_s < since_s:
+            continue
+        if estimate.track_id not in assignment:
+            # A confirmed track the assignment had no target left for, or a tentative
+            # one. Skipped rather than scored against someone else's target; how many
+            # there were is reported by evaluate_run instead of hidden here.
+            continue
+        if estimate.is_delete:
+            # A delete row's state is the same estimate the row before it already
+            # recorded, carried forward to say the track ended. Counting it would
+            # weight that one instant twice.
             continue
         key = (assignment[estimate.track_id], round(estimate.t_s, TIME_DECIMALS))
         if key not in truth:
@@ -283,34 +341,69 @@ def error_metrics(
 
 
 def consistency_metrics(
-    estimates: Sequence[TrackEstimate], confidence: float = 0.95
+    estimates: Sequence[TrackEstimate],
+    confidence: float = 0.95,
+    gate_probability: float | None = None,
+    confirmed_only: bool = True,
 ) -> ConsistencyMetrics:
     """NIS statistics over the update estimates (SYS-006).
 
     Init rows are excluded. An init row carries no innovation, so its recorded NIS of
     zero is not a chi-squared sample and including it would bias the mean downward and
-    push one sample outside the lower bound.
+    push one sample outside the lower bound. Delete rows are excluded for the same
+    reason.
+
+    Args:
+        estimates: Rows read from ``tracks.jsonl``.
+        confidence: Central mass of the per-sample interval SYS-006 counts against.
+        gate_probability: The gate the run was tracked with, from
+            ``tracker_config.json``. When given, the expected mean and the standard
+            error are the *truncated* ones -- see
+            :func:`~mstt.tracking.kalman.chi_squared_two_dof_truncated_moments`.
+            ``None`` means the NIS was not gated, which from V0.6 is only true of
+            hand-built data in tests.
+        confirmed_only: Restrict to rows whose track had confirmed. Default true, and
+            the default matters: on ``F_false_alarms`` 2418 tracks are initiated and
+            2408 deleted, so a statistic over every row would average the filter's
+            performance against targets together with its performance against clutter
+            and describe neither. Set false only to characterise the tentative
+            population deliberately.
     """
-    samples = [estimate.nis for estimate in estimates if estimate.is_update]
+    rows = [estimate for estimate in estimates if estimate.is_update]
+    if confirmed_only:
+        rows = [estimate for estimate in rows if estimate.is_confirmed]
+    samples = [estimate.nis for estimate in rows]
     if not samples:
-        raise ValueError("no update estimates to compute NIS over")
+        raise ValueError(
+            "no confirmed update estimates to compute NIS over"
+            if confirmed_only
+            else "no update estimates to compute NIS over"
+        )
 
     lower, upper = chi_squared_two_dof_interval(confidence)
     inside = [lower <= value <= upper for value in samples]
 
     count = len(samples)
     mean_nis = float(np.mean(samples))
-    mean_se = math.sqrt(2.0 * NIS_DOF_POSITION / count)
+
+    if gate_probability is None:
+        expected_mean = float(NIS_DOF_POSITION)
+        variance = 2.0 * NIS_DOF_POSITION
+    else:
+        expected_mean, variance = chi_squared_two_dof_truncated_moments(gate_probability)
+
+    mean_se = math.sqrt(variance / count)
     fraction = float(np.mean(inside))
     fraction_se = math.sqrt(confidence * (1.0 - confidence) / count)
 
     return ConsistencyMetrics(
         samples=count,
         degrees_of_freedom=NIS_DOF_POSITION,
+        gate_probability=gate_probability,
         mean_nis=mean_nis,
-        expected_mean_nis=float(NIS_DOF_POSITION),
+        expected_mean_nis=expected_mean,
         mean_nis_standard_error=mean_se,
-        mean_nis_deviation_se=(mean_nis - NIS_DOF_POSITION) / mean_se,
+        mean_nis_deviation_se=(mean_nis - expected_mean) / mean_se,
         fraction_inside_interval=fraction,
         fraction_standard_error=fraction_se,
         fraction_deviation_se=(fraction - confidence) / fraction_se,
@@ -416,6 +509,11 @@ def estimation_consistency(
     for estimate in estimates:
         if not estimate.is_update or estimate.t_s < since_s:
             continue
+        if estimate.track_id not in assignment:
+            # A tentative track, or a confirmed one the assignment had no target left
+            # for. The same rule error_metrics applies, and for the same reason: NEES
+            # against someone else's target is not a statistic about anything.
+            continue
         if phase == PHASE_STRAIGHT and in_a_manoeuvre(estimate.t_s):
             continue
         if phase == PHASE_MANOEUVRING and not in_a_manoeuvre(estimate.t_s):
@@ -512,18 +610,43 @@ class MeasurementBaseline:
     """
 
     samples: int
+    """Measurements that came from a target. False alarms are not samples of anything.
+    """
+    false_alarms_skipped: int
+    """Measurements that came from nothing, excluded from the figures above (V0.6).
+
+    Reported rather than merely dropped, because the ratio is the difficulty of the
+    scenario: on ``F_false_alarms`` it is 2459 against 601, so four measurements in
+    five correspond to no target at all. A baseline RMSE quoted without it would make
+    F look as easy as B.
+    """
     position_rmse_m: float
     position_max_error_m: float
+
+    @property
+    def false_alarm_fraction(self) -> float:
+        total = self.samples + self.false_alarms_skipped
+        return self.false_alarms_skipped / total if total else 0.0
 
 
 def measurement_baseline(run_dir: Path | str) -> MeasurementBaseline:
     """RMSE of the converted radar measurements against truth, before filtering.
 
+    False alarms are skipped and counted, not scored. A false alarm has no true
+    position, so there is no error to compute for it -- the baseline is the accuracy of
+    the returns that *did* come from a target, which is exactly the figure the filter
+    has to beat.
+
+    **This refused a cluttered run until V0.6**, raising rather than skipping, on the
+    grounds that a clutter-free scenario should be used instead. That was defensible
+    while no cluttered scenario could be tracked at all. It stopped being defensible
+    the moment track management made ``B_single_noisy`` and ``F_false_alarms``
+    trackable: the rule would have left the two scenarios this version exists to
+    handle as the only two that could not be scored.
+
     Raises:
-        ValueError: If the run has no measurements, or if any measurement is a false
-            alarm. A false alarm has no true position, so including it would score the
-            filter against clutter. Scenario G is clutter-free for exactly this reason;
-            a cluttered run must be scored with the data association of V0.5.
+        ValueError: If the run contains no measurement from a target at all, which
+            leaves nothing to compare the filter against.
     """
     import csv
 
@@ -536,13 +659,12 @@ def measurement_baseline(run_dir: Path | str) -> MeasurementBaseline:
     sensor_positions = json.loads((run_dir / "run_summary.json").read_text())["sensor_positions"]
 
     errors = []
+    false_alarms = 0
     for measurement in read_measurements_jsonl(run_dir / "measurements.jsonl"):
         target_id = key[measurement.meas_id]
         if target_id == FALSE_ALARM_TARGET_ID:
-            raise ValueError(
-                f"{run_dir} contains false alarms; a measurement-only baseline is "
-                "defined only for clutter-free runs"
-            )
+            false_alarms += 1
+            continue
         position, _ = convert_radar_measurement(
             measurement, tuple(sensor_positions[measurement.sensor_id])
         )
@@ -550,11 +672,15 @@ def measurement_baseline(run_dir: Path | str) -> MeasurementBaseline:
         errors.append(position - truth[truth_key][:2])
 
     if not errors:
-        raise ValueError(f"{run_dir}/measurements.jsonl contains no measurements")
+        raise ValueError(
+            f"{run_dir}/measurements.jsonl contains no measurement from a target"
+            + (f" ({false_alarms} false alarms)" if false_alarms else "")
+        )
 
     error = np.array(errors)
     return MeasurementBaseline(
         samples=len(errors),
+        false_alarms_skipped=false_alarms,
         position_rmse_m=float(np.sqrt(np.mean(np.sum(error**2, axis=1)))),
         position_max_error_m=float(np.max(np.linalg.norm(error, axis=1))),
     )
@@ -565,7 +691,38 @@ class RunMetrics:
     """Everything measured about one tracker run."""
 
     scenario_name: str
+    tracker_config: TrackerConfig
+    """How the run was tracked. Carried so that a recorded figure can never be read
+    without the settings that produced it -- the gate in particular, since it changes
+    what a consistent mean NIS even is."""
     track_count: int
+    """Confirmed tracks that were assigned a target, and so are scored below."""
+    confirmed_track_count: int
+    """Confirmed tracks in the run (V0.6)."""
+    unassigned_confirmed_tracks: int
+    """Confirmed tracks the assignment had no target left for (V0.6).
+
+    **Not a false-track count, and should not be read as one.** On
+    ``F_false_alarms`` every one of these was following the real target: the tracker
+    dropped it and re-acquired it under a new identity, so the surplus measures
+    handovers, not clutter believed. Telling the two apart needs the evaluation key
+    and is SYS-012 at V0.8. Reported here so a partial figure cannot be mistaken for
+    a complete one.
+    """
+    initiated_track_count: int
+    """Tracks initiated over the run, confirmed or not (V0.6). On a cluttered run this
+    is dominated by clutter the lifecycle went on to discard."""
+    scored_scan_fraction: float
+    """Fraction of the run's scans at which a scored track has an estimate (V0.6).
+
+    The honest qualifier on every accuracy figure here. When a target is handed from
+    one identity to another, only one of them is assigned a target, so the RMSE below
+    describes that one track and not the whole run.
+
+    Counted over distinct timestamps, not as a ratio of first-to-last spans. A span
+    ratio cannot see a hole: a track present at the first scan and the last and absent
+    for the thirty seconds between them would read as complete coverage.
+    """
     estimate_count: int
     update_count: int
     settling_s: float
@@ -604,6 +761,7 @@ def evaluate_run(
     if not estimates:
         raise ValueError(f"{run_dir}/tracks.jsonl contains no estimates")
 
+    tracker_config = read_tracker_config(run_dir)
     truth = load_truth(run_dir / "truth.csv")
     target_ids = {target_id for target_id, _ in truth}
     assignment = assign_tracks_to_targets(estimates, target_ids, truth)
@@ -625,15 +783,30 @@ def evaluate_run(
         for phase in phases
     )
 
+    confirmed_ids = {e.track_id for e in estimates if e.is_confirmed}
+    run_scans = {round(e.t_s, TIME_DECIMALS) for e in estimates}
+    scored_scans = {
+        round(e.t_s, TIME_DECIMALS)
+        for e in estimates
+        if e.track_id in assignment and not e.is_delete
+    }
+
     return RunMetrics(
         scenario_name=scenario_name or run_dir.name,
         track_count=len(set(assignment)),
+        confirmed_track_count=len(confirmed_ids),
+        unassigned_confirmed_tracks=len(confirmed_ids - set(assignment)),
+        initiated_track_count=len({e.track_id for e in estimates}),
+        scored_scan_fraction=(len(scored_scans) / len(run_scans)) if run_scans else 0.0,
         estimate_count=len(estimates),
         update_count=sum(1 for estimate in estimates if estimate.is_update),
         settling_s=settling_s,
         whole_run=error_metrics(estimates, truth, assignment),
         steady_state=steady_state,
-        consistency=consistency_metrics(estimates),
+        consistency=consistency_metrics(
+            estimates, gate_probability=tracker_config.gate_probability
+        ),
+        tracker_config=tracker_config,
         estimation=estimation,
         baseline=baseline,
         improvement_factor=baseline.position_rmse_m / steady_state.position_rmse_m,

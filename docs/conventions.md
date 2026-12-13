@@ -212,7 +212,8 @@ One JSON object per line, written in ascending `t_s` order: the tracker's estima
 after processing one measurement. This is the file every metric is computed from.
 
 ```json
-{"kind": "update", "t_s": 1.2, "track_id": 1, "meas_id": 42, "sensor_id": "radar_0",
+{"kind": "update", "status": "confirmed", "t_s": 1.2, "track_id": 1, "meas_id": 42,
+ "sensor_id": "radar_0",
  "state": {"x_m": -392.4, "y_m": 204.8, "vx_mps": 7.93, "vy_mps": 4.09},
  "covariance": [[2.1, 0.3, 0.9, 0.1], [0.3, 1.8, 0.1, 0.8],
                 [0.9, 0.1, 1.2, 0.0], [0.1, 0.8, 0.0, 1.1]],
@@ -221,10 +222,11 @@ after processing one measurement. This is the file every metric is computed from
 
 | Field | Meaning |
 |---|---|
-| `kind` | `init` for the measurement that started the track, `update` thereafter |
+| `kind` | `init` for the measurement that started the track, `update` for one that refined it, `delete` for the scan on which its life ended (V0.6) |
+| `status` | `tentative`, `confirmed` or `deleted` (V0.6): where the track stood after this scan |
 | `t_s` | Simulation time of the measurement this estimate incorporates |
 | `track_id` | Assigned by the tracker. **Never assume it equals a `target_id`** -- see section 5 |
-| `meas_id` | The measurement incorporated, so a run can be scored without re-deriving which measurement went where |
+| `meas_id` | The measurement incorporated, or `-1` on a `delete` row, so a run can be scored without re-deriving which measurement went where |
 | `sensor_id` | Which sensor produced that measurement |
 | `state` | The estimate: position in metres, velocity in metres per second |
 | `covariance` | The full symmetric 4x4 P, row-major, in state order `[x, y, vx, vy]` |
@@ -232,7 +234,19 @@ after processing one measurement. This is the file every metric is computed from
 
 `kind` exists because an `init` row carries no innovation. Including its NIS in the
 SYS-006 statistic would add a value that is not a sample of the chi-squared
-distribution at all, biasing the result downward.
+distribution at all, biasing the result downward. A `delete` row carries neither an
+innovation nor a measurement; it exists so that a track the tracker *decided* to end
+can be told apart from one whose records merely stop because the run did -- which is
+the difference SYS-012's track-continuity metric is made of. A track given a
+measurement and then deleted on the same scan produces an `update` row and then a
+`delete` row, in that order.
+
+`status` is **required on every row, with no default**, and that is deliberate. A
+V0.5 `tracks.jsonl` has no `status`, and scoring one as though every track were
+confirmed would report figures for clutter alongside figures for targets. The reader
+refuses it and names the missing field. Every accuracy figure should be filtered to
+`confirmed`: a tentative row describes a candidate the tracker had not committed to,
+and on a cluttered scenario the great majority of those are clutter.
 
 The covariance is written in full rather than as its upper triangle. That costs six
 numbers a line and saves every consumer from reconstructing a symmetric matrix, which
@@ -248,7 +262,47 @@ while a track covariance spans roughly `1e-2` to `4e2 m^2` over a run, where 9
 decimals still keeps seven significant figures at the small end and 12 would record
 bits that differ between platforms.
 
-### 6.5 Run directory layout
+### 6.5 Structured log -- `run.log` (V0.6)
+
+One JSON object per line, carrying the four fields SYS-009 names plus the message.
+This is the only file that records *why* the tracker did something; the others record
+what it concluded.
+
+```json
+{"t_s": 15.3, "severity": "info", "component": "lifecycle", "track_id": 4,
+ "message": "confirmed on hit 3 of 5 scans"}
+```
+
+| Field | Meaning |
+|---|---|
+| `t_s` | **Simulation** time, never the wall clock -- see below |
+| `severity` | One of `trace`, `debug`, `info`, `warning`, `error` |
+| `component` | Which part of the engine spoke: `app`, `tracker`, `lifecycle` |
+| `track_id` | The track concerned. **Absent entirely** when a record concerns no track |
+| `message` | Free text. The only unstructured field |
+
+`track_id` is omitted rather than written as zero, so a consumer filtering by track
+never has to know that one value is a sentinel.
+
+**The timestamp is simulation time.** A wall clock would break SYS-003: the same
+scenario replayed from the same seed must produce byte-identical output, and a wall
+clock differs on every run. Simulation time is also the timestamp that lines up
+against `truth.csv` and `tracks.jsonl`, which is the comparison anyone reading the log
+wants to make. There is deliberately no option for a wall clock, because offering one
+would make the correct choice the default and the alternative quietly
+non-reproducible.
+
+Severities are ordered from most to least verbose, and the order *is* the filter: a
+record is emitted when its severity is at least the configured threshold
+(`--log-level`, default `info`). `debug` is per-scan and `trace` is per-measurement,
+so either as a default would write a log larger than the measurement stream it
+describes.
+
+Records rejected by the threshold are counted, not discarded silently. A log that is
+empty because nothing happened and one that is empty because the threshold hid
+everything are otherwise indistinguishable.
+
+### 6.6 Run directory layout
 
 Every scenario run writes to its own directory under `data/runs/`, which is
 git-ignored because it is a build product reproducible from config.

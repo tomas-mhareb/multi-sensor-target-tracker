@@ -9,18 +9,36 @@
 namespace mstt::io {
 
 /// One line of tracker output: the estimate after processing one measurement.
+/// `meas_id` for a record that incorporates no measurement.
+///
+/// Negative, because measurement ids are assigned from 0 upward, so no real
+/// measurement can collide with it. Unlike the log's absent `track_id`, this field is
+/// always present: `meas_id` is a documented column of the schema and a consumer
+/// reading it positionally would break on an omission.
+inline constexpr long long kNoMeasId = -1;
+
 struct TrackRecord {
-    /// "init" for the measurement that started the track, "update" thereafter. The
-    /// distinction matters to anything scoring the run: an init row carries no
+    /// "init" for the measurement that started the track, "update" for one that
+    /// refined it, "delete" for the scan on which the track's life ended (V0.6).
+    ///
+    /// The distinction matters to anything scoring the run: an init row carries no
     /// innovation, so its NIS is not a sample of the chi-squared distribution and
-    /// including it would bias the SYS-006 statistic.
+    /// including it would bias the SYS-006 statistic. A delete row carries neither an
+    /// innovation nor a measurement, and exists so that a track which simply stops
+    /// appearing can be told apart from one the tracker decided to end -- which is the
+    /// difference SYS-012's track-continuity metric is made of.
     std::string kind;
+
+    /// Where the track stood after this scan: "tentative", "confirmed" or "deleted"
+    /// (V0.6). Always written, so a scorer can restrict itself to confirmed tracks
+    /// without re-deriving the lifecycle from the record sequence.
+    std::string status;
     double t_s = 0.0;
     /// Assigned by the tracker. Never equal to a target_id by assumption -- see
     /// docs/conventions.md section 5.
     int track_id = 0;
-    /// The measurement this estimate incorporates. Lets a run be scored without
-    /// re-deriving which measurement went where.
+    /// The measurement this estimate incorporates, or kNoMeasId on a delete row. Lets
+    /// a run be scored without re-deriving which measurement went where.
     long long meas_id = 0;
     std::string sensor_id;
     core::StateVector state = core::StateVector::Zero();

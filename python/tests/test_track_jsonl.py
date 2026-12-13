@@ -7,10 +7,11 @@ import json
 import numpy as np
 import pytest
 
-from mstt.io.track_jsonl import read_tracks_jsonl
+from mstt.io.track_jsonl import NO_MEAS_ID, read_tracks_jsonl
 
 VALID = {
     "kind": "update",
+    "status": "confirmed",
     "t_s": 1.2,
     "track_id": 1,
     "meas_id": 42,
@@ -37,6 +38,9 @@ def test_reads_a_well_formed_record(tmp_path):
 
     assert estimate.kind == "update"
     assert estimate.is_update
+    assert estimate.status == "confirmed"
+    assert estimate.is_confirmed
+    assert not estimate.is_delete
     assert estimate.track_id == 1
     assert estimate.meas_id == 42
     assert estimate.state == pytest.approx([-392.4, 204.8, 7.93, 4.09])
@@ -115,3 +119,42 @@ def test_covariance_round_trips_exactly(tmp_path):
     (estimate,) = read_tracks_jsonl(write(tmp_path, VALID))
 
     assert estimate.covariance == pytest.approx(np.array(VALID["covariance"]))
+
+
+def test_a_delete_record_carries_no_measurement(tmp_path):
+    """V0.6. A delete row marks the scan on which the tracker ended the track, so a
+    track it decided to end can be told apart from one whose records merely stop
+    because the run did -- which is the difference SYS-012's continuity metric is made
+    of.
+    """
+    deleted = dict(VALID, kind="delete", status="deleted", meas_id=NO_MEAS_ID, nis=0.0)
+
+    (estimate,) = read_tracks_jsonl(write(tmp_path, deleted))
+
+    assert estimate.is_delete
+    assert not estimate.is_update
+    assert not estimate.is_confirmed
+    assert estimate.meas_id == NO_MEAS_ID
+
+
+def test_a_tentative_record_is_not_confirmed(tmp_path):
+    """The predicate every accuracy figure is filtered by. On a cluttered scenario the
+    great majority of tentative tracks are clutter, and averaging the filter's
+    performance together with the performance of tracking nothing would describe
+    neither.
+    """
+    (estimate,) = read_tracks_jsonl(write(tmp_path, dict(VALID, status="tentative")))
+
+    assert estimate.is_update
+    assert not estimate.is_confirmed
+
+
+def test_rejects_a_record_with_no_status(tmp_path):
+    """Required, not defaulted. A V0.5 tracks.jsonl has no status field, and scoring it
+    as though every track were confirmed would report figures for clutter alongside
+    figures for targets. Refusing names the problem; a default would hide it.
+    """
+    without_status = {k: v for k, v in VALID.items() if k != "status"}
+
+    with pytest.raises(ValueError, match="status"):
+        list(read_tracks_jsonl(write(tmp_path, without_status)))

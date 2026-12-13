@@ -3,8 +3,19 @@
 # Scenario B with detection probability cut to 0.60 and false alarms disabled, so
 # the only difference from the baseline is the sensor's failure to report. A tracker
 # must coast through the gaps on prediction alone; at 10 Hz a 0.60 detection
-# probability means runs of three or more consecutive misses are common, which is
-# what exercises the track-deletion logic in V0.6.
+# probability means runs of three or more consecutive non-detections are common.
+#
+# This scenario was expected to exercise V0.6's track-deletion logic. Measuring it
+# showed otherwise, and the correction is worth keeping. With false alarms disabled, a
+# scan in which the radar detects nothing produces no record at all, so the stream
+# holds 347 scans of exactly one measurement each, with gaps of up to 1.0 s between
+# them. There is no empty scan for a track to be charged a miss against, so the
+# deletion rule never fires here.
+#
+# What this scenario tests is therefore *coasting*, and coasting is the correct
+# behaviour: the single track survives the whole run and scores 2.0115 m position
+# RMSE, 3.28x better than a raw measurement. Deletion is exercised by F_false_alarms,
+# where clutter keeps every scan populated. See ADR-016.
 #
 # Isolating one effect per scenario is deliberate: if a scenario varied detection
 # probability and false alarm rate together, a change in tracking performance could

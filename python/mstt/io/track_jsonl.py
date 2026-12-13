@@ -19,6 +19,15 @@ from mstt.sim.motion import STATE_DIM, STATE_FIELDS
 
 INIT_KIND = "init"
 UPDATE_KIND = "update"
+DELETE_KIND = "delete"
+
+#: ``meas_id`` on a row that incorporates no measurement. Negative, because
+#: measurement ids are assigned from 0 upward. Mirrors ``mstt::io::kNoMeasId``.
+NO_MEAS_ID = -1
+
+TENTATIVE_STATUS = "tentative"
+CONFIRMED_STATUS = "confirmed"
+DELETED_STATUS = "deleted"
 
 
 @dataclass(frozen=True)
@@ -26,10 +35,17 @@ class TrackEstimate:
     """One line of tracker output.
 
     Attributes:
-        kind: ``init`` or ``update``.
+        kind: ``init``, ``update``, or ``delete`` (V0.6). A ``delete`` row marks the
+            scan on which the tracker ended the track's life; it carries no
+            measurement and no innovation, and exists so that a track the tracker
+            decided to end can be told apart from one whose records merely stop
+            because the run did.
+        status: ``tentative``, ``confirmed`` or ``deleted`` (V0.6): where the track
+            stood after this scan. Present on every row, so a scorer can restrict
+            itself to confirmed tracks without re-deriving the lifecycle.
         t_s: Simulation time of the measurement this estimate incorporates.
         track_id: Assigned by the tracker. **Never assume it equals a target_id.**
-        meas_id: The measurement incorporated.
+        meas_id: The measurement incorporated, or ``NO_MEAS_ID`` on a ``delete`` row.
         sensor_id: Which sensor produced that measurement.
         state: ``(4,)`` estimate ``[x_m, y_m, vx_mps, vy_mps]``.
         covariance: ``(4, 4)`` state covariance P.
@@ -39,6 +55,7 @@ class TrackEstimate:
     """
 
     kind: str
+    status: str
     t_s: float
     track_id: int
     meas_id: int
@@ -50,6 +67,22 @@ class TrackEstimate:
     @property
     def is_update(self) -> bool:
         return self.kind == UPDATE_KIND
+
+    @property
+    def is_delete(self) -> bool:
+        return self.kind == DELETE_KIND
+
+    @property
+    def is_confirmed(self) -> bool:
+        """Whether the track was confirmed as of this row.
+
+        The predicate every accuracy figure should be filtered by. A tentative row
+        describes a candidate the tracker had not committed to, and on a cluttered
+        scenario the great majority of tentative tracks are clutter -- including them
+        would average the filter's performance together with the performance of
+        tracking nothing at all.
+        """
+        return self.status == CONFIRMED_STATUS
 
     @property
     def position_m(self) -> np.ndarray:
@@ -82,6 +115,7 @@ def read_tracks_jsonl(path: Path | str) -> Iterator[TrackEstimate]:
 
             missing = {
                 "kind",
+                "status",
                 "t_s",
                 "track_id",
                 "meas_id",
@@ -106,6 +140,7 @@ def read_tracks_jsonl(path: Path | str) -> Iterator[TrackEstimate]:
 
             yield TrackEstimate(
                 kind=record["kind"],
+                status=record["status"],
                 t_s=float(record["t_s"]),
                 track_id=int(record["track_id"]),
                 meas_id=int(record["meas_id"]),
