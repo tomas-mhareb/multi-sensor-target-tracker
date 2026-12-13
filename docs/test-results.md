@@ -271,6 +271,42 @@ targets and stays `Target` until association and track management exist.
    The central-limit interval is used instead and is documented as an approximation
    rather than presented as exact.
 
+### Platform caveat — no CI job has run since V0.2
+
+No GitHub Actions job has executed since 2026-09-15. Two distinct faults, diagnosed in
+that order:
+
+**1. `startup_failure` (2026-09-15 to 2026-12-12).** The workflow was never loaded, so
+no job was created. GitHub recorded these under a synthetic workflow id with an empty
+name and the path `BuildFailed`, which is why they never appeared as a failing check
+on a pull request and went unnoticed across two releases.
+
+Two candidate causes were tested and eliminated before the real one was found. A
+non-ASCII character introduced in V0.3 was the only such character in a file that
+previously had none — a fair suspect, and wrong: the corrected file still failed. A
+branch carrying the workflow byte-identical to the version that had succeeded fifteen
+times also failed, which ruled out the file entirely.
+
+**Cause: the repository was private on a free account**, where Actions minutes are
+capped. Making it public resolved this: the workflow now loads and registers under the
+real CI workflow with both jobs created and their runner labels resolved.
+
+**2. Jobs created but never started (2026-12-12 onward).** Both jobs now reach the
+queue and are abandoned two seconds later with no runner assigned. GitHub's annotation
+states the reason:
+
+> The job was not started because your account is locked due to a billing issue.
+
+Public repositories do not consume Actions minutes, but a locked account blocks
+Actions regardless of repository visibility. This is an account-level block and no
+change to this repository can clear it.
+
+**What this affects.** Nothing measured in this document: every figure was produced on
+DEV-1 and is recorded with its platform. What is affected is the **claim that these
+results also hold on Ubuntu**. That has not been verified since V0.2, and whether the
+suites pass there is genuinely unknown — the V0.3 and V0.4 code has never been
+compiled or run on Linux.
+
 ### Not yet measured
 
 - **SYS-007** — cycle time for ten targets. Needs association (V0.5) and track

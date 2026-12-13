@@ -9,6 +9,11 @@ on:
   push:
     branches: [main, develop]
   pull_request:
+  # Manual trigger. Added after three months in which every run ended in
+  # startup_failure and no push could be used to test a fix, because a run that
+  # never started cannot be re-run. A workflow with no way to be invoked on demand
+  # can only be debugged by committing, which is the wrong instrument.
+  workflow_dispatch:
 
 # A new push to the same branch cancels the previous run, so CI reports on the
 # current state of a branch rather than queueing behind superseded commits.
@@ -104,7 +109,7 @@ jobs:
       - name: Install the Python tooling
         run: python -m pip install --upgrade pip && python -m pip install -e ./python
 
-      - name: End to end — simulate, track, score
+      - name: End to end - simulate, track, score
         # Both scenarios, because they exercise different paths: G is the
         # constant-velocity case the filter's model matches, H adds coordinated
         # turns the model does not. A schema mismatch between the Python writer and
