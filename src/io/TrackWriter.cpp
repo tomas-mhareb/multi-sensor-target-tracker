@@ -34,6 +34,7 @@ void TrackWriter::write(const TrackRecord& record) {
     // file does, and so would any consumer that assumed insertion order.
     nlohmann::ordered_json line;
     line["kind"] = record.kind;
+    line["status"] = record.status;
     line["t_s"] = rounded(record.t_s, kStatePrecision);
     line["track_id"] = record.track_id;
     line["meas_id"] = record.meas_id;

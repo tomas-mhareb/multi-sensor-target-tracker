@@ -28,9 +28,10 @@ from mstt.analysis.metrics import (
 from mstt.io.track_jsonl import TrackEstimate
 
 
-def estimate(t_s, state, nis=2.0, kind="update", track_id=1, covariance=None):
+def estimate(t_s, state, nis=2.0, kind="update", track_id=1, covariance=None, status="confirmed"):
     return TrackEstimate(
         kind=kind,
+        status=status,
         t_s=t_s,
         track_id=track_id,
         meas_id=0,
@@ -68,9 +69,10 @@ def write_run(tmp_path, truth_rows, track_records, measurements=None, key=None):
     return run_dir
 
 
-def track_record(t_s, state, nis=2.0, kind="update", meas_id=0):
+def track_record(t_s, state, nis=2.0, kind="update", meas_id=0, status="confirmed"):
     return {
         "kind": kind,
+        "status": status,
         "t_s": t_s,
         "track_id": 1,
         "meas_id": meas_id,
