@@ -78,6 +78,20 @@ See ADR-014.
 SYS-014 needs ground truth, so unlike SYS-006 it can only ever be verified in
 simulation. That is why SYS-006 is written around NIS and why both exist.
 
+### Note on SYS-007 and what it is measured over
+
+SYS-007 is met with a 33x margin, and the unit matters. The figure is the time to
+complete **one scan**: predict every track, build the gated cost matrix, solve the
+assignment, and update every paired track. Dividing by the measurement count would
+report the cost of a track rather than of a cycle, and association is quadratic in a
+scan's size, so the two diverge exactly where the requirement is interesting.
+
+The margin should be read as a floor rather than a headline. Ten targets with one
+sensor and no clutter is the easiest ten-target case there is: gating keeps the cost
+matrix at 10x10, and the Hungarian solver's O(n^3) has nothing to work on. Clutter
+multiplies the column count, and V0.9's second sensor doubles the scan rate. The
+figure will be re-measured when either exists.
+
 ### Note on tuning the process noise
 
 V0.3 could not validate `q = 0.5 m²/s³`, because `G_single_clean`'s target flies an
@@ -114,7 +128,7 @@ reported as a result.
 |---|---|---|---|---|
 | **SYS-006** | The tracker's filter shall pass a normalized innovation squared (NIS) consistency check, with at least 90% of samples falling inside the 95% chi-squared confidence bound. | Analysis | 0.3 | Met |
 | **SYS-014** | The tracker's estimation error shall be consistent with its reported covariance: the time-averaged normalized estimation error squared (NEES) shall fall inside the 95% interval about the state dimension, in every flight phase separately. | Analysis | 0.4 | **Open** |
-| **SYS-007** | The tracker shall complete one update cycle for 10 simultaneous targets within 10 ms on the reference platform. | Test | 0.5 | **Target** |
+| **SYS-007** | The tracker shall complete one update cycle for 10 simultaneous targets within 10 ms on the reference platform. | Test | 0.5 | Met |
 | **SYS-010** | The build pipeline shall compile the project and execute all unit tests on Ubuntu for every push and pull request. | Demonstration | 0.1 | Met |
 
 ### Reference platform
@@ -136,11 +150,11 @@ empty cells are honest indications of unverified requirements, not oversights to
 | SYS-004 | `test_radar.py` (29 tests)<br>`test_generate.py::test_scenario_e_detection_rate_is_consistent_with_its_configuration` | Pass |
 | SYS-005 | `test_kalman.py` (42 tests)<br>`test_radar_model.py` (24 tests)<br>`test_kalman_golden_vectors.py` (8 tests)<br>`test_kalman_filter.cpp` (31 cases)<br>`test_radar_measurement_model.cpp` (16 cases)<br>`test_kalman_golden_vectors.cpp` (6 cases)<br>`test_metrics.py::test_evaluate_run_reads_everything_from_disk` | Pass |
 | SYS-006 | `test_kalman.py::test_nis_averages_two_when_the_filter_matches_the_truth_model`<br>`test_kalman.py::test_an_underestimated_process_noise_shows_up_as_an_inflated_nis`<br>`test_metrics.py::test_sys_006_passes_at_the_threshold_and_fails_below_it`<br>`mstt.analysis.evaluate` on `G_single_clean` | Pass — 94.55% inside, see [`test-results.md`](test-results.md) |
-| SYS-007 | — | — |
+| SYS-007 | `C_multi_target` end to end, 601 scans with 10 tracks held, timed around `process_scan` on DEV-1 | Pass — worst scan 298.6 us against a 10 ms budget, a 33x margin |
 | SYS-008 | — | — |
 | SYS-009 | — | — |
 | SYS-010 | `.github/workflows/ci.yml` | Pass — [run 34915031256](https://github.com/tomas-mhareb/multi-sensor-target-tracker/actions/runs/34915031256) |
 | SYS-011 | — | — |
-| SYS-012 | — | — |
+| SYS-012 | `assign_tracks_to_targets` solves truth-to-track globally (V0.5); track continuity and false-track count still absent | Partial — the assignment exists, the two counting metrics need V0.6 track management |
 | SYS-013 | `test_manoeuvre.py` (33 tests)<br>`test_scenario.py` manoeuvre schema and scenario H (18 tests) | Pass |
 | SYS-014 | `test_metrics.py` estimation consistency (14 tests)<br>`test_kalman.py` NEES and chi-squared intervals (13 tests)<br>`mstt.analysis.evaluate --require-sys-014` | **Fail** — measured and recorded; see [`test-results.md`](test-results.md) |
