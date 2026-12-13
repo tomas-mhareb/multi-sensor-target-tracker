@@ -18,9 +18,39 @@ double gate_threshold(const double probability) {
     return -2.0 * std::log(1.0 - probability);
 }
 
-GatedCosts gated_cost_matrix(const Eigen::MatrixXd& nis_values, const double threshold) {
+Eigen::MatrixXd association_cost(const Eigen::MatrixXd& nis_values,
+                                 const Eigen::VectorXd& log_determinants) {
+    if (log_determinants.size() != nis_values.rows()) {
+        throw std::invalid_argument("log_determinants has " +
+                                    std::to_string(log_determinants.size()) + " entries for " +
+                                    std::to_string(nis_values.rows()) + " tracks");
+    }
+    if (!nis_values.allFinite()) {
+        throw std::invalid_argument("nis_values must be finite");
+    }
+    if (!log_determinants.allFinite()) {
+        throw std::invalid_argument("log_determinants must be finite; a singular S is a bug");
+    }
+    if (nis_values.size() == 0) {
+        return nis_values;
+    }
+    // Broadcast down the columns: S belongs to the track, so the penalty is constant
+    // along a row. That is what lets it break a tie between two tracks and cancel
+    // between two measurements of one track.
+    return nis_values.colwise() + log_determinants;
+}
+
+GatedCosts gated_cost_matrix(const Eigen::MatrixXd& nis_values, const double threshold,
+                             const Eigen::MatrixXd& cost_values) {
     const Eigen::Index rows = nis_values.rows();
     const Eigen::Index columns = nis_values.cols();
+
+    if (cost_values.rows() != rows || cost_values.cols() != columns) {
+        throw std::invalid_argument(
+            "cost_values is " + std::to_string(cost_values.rows()) + "x" +
+            std::to_string(cost_values.cols()) + ", expected " + std::to_string(rows) + "x" +
+            std::to_string(columns) + " to match nis_values");
+    }
 
     GatedCosts result;
     result.admissible = (nis_values.array() <= threshold);
@@ -28,12 +58,61 @@ GatedCosts gated_cost_matrix(const Eigen::MatrixXd& nis_values, const double thr
         result.cost = Eigen::MatrixXd::Zero(rows, columns);
         return result;
     }
+    if (!cost_values.allFinite()) {
+        throw std::invalid_argument("cost_values must be finite; see solve_assignment");
+    }
+
+    // Bounds over the admissible costs only. An inadmissible entry is about to be
+    // overwritten, so its value must not influence the margin that replaces it.
+    //
+    // **This filter is not load-bearing, and the comment is here so nobody claims it
+    // is.** Mutation testing removed it and all 196 cases still passed, which is
+    // correct rather than a gap in the suite: including inadmissible entries can only
+    // widen [c_min, c_max], so span and the sentinel both grow, and the inequality the
+    // margin has to satisfy is a lower bound. A larger sentinel is always still valid.
+    // It is kept because the sentinel should not be computed from values that are
+    // being discarded, and because the Python reference filters the same way -- so
+    // both languages build the identical gated matrix and not merely the identical
+    // assignment, which is a stronger form of the ADR-008 agreement.
+    bool any_admissible = false;
+    double largest = 0.0;
+    double smallest = 0.0;
+    for (Eigen::Index column = 0; column < columns; ++column) {
+        for (Eigen::Index row = 0; row < rows; ++row) {
+            if (!result.admissible(row, column)) {
+                continue;
+            }
+            const double value = cost_values(row, column);
+            if (!any_admissible) {
+                largest = value;
+                smallest = value;
+                any_admissible = true;
+            } else {
+                largest = std::max(largest, value);
+                smallest = std::min(smallest, value);
+            }
+        }
+    }
+    if (!any_admissible) {
+        // Nothing to bound. The value is then irrelevant to the outcome -- every entry
+        // is a sentinel and every assignment ties -- but it must still be a definite
+        // number, and zero reproduces V0.5's formula exactly.
+        largest = 0.0;
+        smallest = 0.0;
+    }
 
     const double smaller = static_cast<double>(std::min(rows, columns));
-    const double sentinel = threshold * (smaller + 1.0) + 1.0;
+    // Same operations in the same order as the Python reference, so the two produce
+    // the identical double rather than one within a tolerance of the other.
+    const double span = std::max(largest - smallest, threshold);
+    const double sentinel = std::max(largest, 0.0) + (smaller + 1.0) * span + 1.0;
     result.cost =
-        result.admissible.select(nis_values, Eigen::MatrixXd::Constant(rows, columns, sentinel));
+        result.admissible.select(cost_values, Eigen::MatrixXd::Constant(rows, columns, sentinel));
     return result;
+}
+
+GatedCosts gated_cost_matrix(const Eigen::MatrixXd& nis_values, const double threshold) {
+    return gated_cost_matrix(nis_values, threshold, nis_values);
 }
 
 int Assignment::measurement_for(const int track_index) const {
@@ -161,8 +240,9 @@ std::pair<std::vector<int>, double> solve_assignment(const Eigen::MatrixXd& cost
     return {assignment, total};
 }
 
-Assignment associate(const Eigen::MatrixXd& nis_values, const double threshold) {
-    const GatedCosts gated = gated_cost_matrix(nis_values, threshold);
+Assignment associate(const Eigen::MatrixXd& nis_values, const double threshold,
+                     const Eigen::MatrixXd& cost_values) {
+    const GatedCosts gated = gated_cost_matrix(nis_values, threshold, cost_values);
     const auto [solved, ignored_total] = solve_assignment(gated.cost);
     static_cast<void>(ignored_total);
 
@@ -181,7 +261,7 @@ Assignment associate(const Eigen::MatrixXd& nis_values, const double threshold) 
             continue;
         }
         result.pairs.emplace_back(static_cast<int>(track), measurement);
-        result.total_cost += nis_values(row, column);
+        result.total_cost += cost_values(row, column);
         track_taken[track] = 1;
         measurement_taken[static_cast<std::size_t>(measurement)] = 1;
     }
@@ -197,6 +277,10 @@ Assignment associate(const Eigen::MatrixXd& nis_values, const double threshold) 
         }
     }
     return result;
+}
+
+Assignment associate(const Eigen::MatrixXd& nis_values, const double threshold) {
+    return associate(nis_values, threshold, nis_values);
 }
 
 Assignment associate(const Eigen::MatrixXd& nis_values) {
