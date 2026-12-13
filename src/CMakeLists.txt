@@ -49,5 +49,6 @@ target_link_libraries(mstt_io
 mstt_set_target_warnings(mstt_io)
 mstt_enable_sanitizers(mstt_io)
 
+target_sources(mstt_tracking PRIVATE tracking/Association.cpp)
 target_sources(mstt_tracking PRIVATE tracking/SingleTargetTracker.cpp)
 target_link_libraries(mstt_tracking PUBLIC mstt::io mstt::sensors)
