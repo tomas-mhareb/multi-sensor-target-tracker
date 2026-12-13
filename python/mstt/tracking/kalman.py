@@ -218,6 +218,50 @@ def normalized_estimation_error_squared(error: np.ndarray, covariance: np.ndarra
     return float(error @ np.linalg.solve(covariance, error))
 
 
+def chi_squared_quantile(probability: float, degrees_of_freedom: int) -> float:
+    """The value a chi-squared variable falls below with the given probability.
+
+    Used two ways in this project, and the difference matters. As a *diagnostic* it
+    gives the two-sided interval a NIS or NEES sample should fall inside, which
+    answers "is the filter honest?". As a **gate** (V0.5) it gives the one-sided
+    threshold a measurement must fall under to be considered for association, which
+    answers "could this measurement have come from this track?". Same distribution,
+    different question, and a gate wants the upper tail only -- a measurement that
+    agrees with the prediction far better than expected is not suspicious.
+
+    Only even degrees of freedom are supported; see :func:`chi_squared_interval`.
+    """
+    if degrees_of_freedom <= 0 or degrees_of_freedom % 2 != 0:
+        raise ValueError(
+            f"degrees_of_freedom must be positive and even, got {degrees_of_freedom!r}"
+        )
+    if not 0.0 < probability < 1.0:
+        raise ValueError(f"probability must lie in (0, 1), got {probability!r}")
+
+    terms = degrees_of_freedom // 2
+
+    def cdf(x: float) -> float:
+        half = x / 2.0
+        total = 0.0
+        term = 1.0
+        for j in range(terms):
+            if j > 0:
+                term *= half / j
+            total += term
+        return 1.0 - math.exp(-half) * total
+
+    low, high = 0.0, 2.0
+    while cdf(high) < probability:
+        high *= 2.0
+    for _ in range(200):
+        mid = 0.5 * (low + high)
+        if cdf(mid) < probability:
+            low = mid
+        else:
+            high = mid
+    return 0.5 * (low + high)
+
+
 def chi_squared_interval(degrees_of_freedom: int, confidence: float = 0.95) -> tuple[float, float]:
     """Two-sided chi-squared interval for any **even** number of degrees of freedom.
 
@@ -244,39 +288,14 @@ def chi_squared_interval(degrees_of_freedom: int, confidence: float = 0.95) -> t
         :func:`chi_squared_two_dof_interval`, which is asserted by a test -- the
         analytic result is the check on the iterative one.
     """
-    if degrees_of_freedom <= 0 or degrees_of_freedom % 2 != 0:
-        raise ValueError(
-            f"degrees_of_freedom must be positive and even, got {degrees_of_freedom!r}"
-        )
     if not 0.0 < confidence < 1.0:
         raise ValueError(f"confidence must lie in (0, 1), got {confidence!r}")
 
-    terms = degrees_of_freedom // 2
-
-    def cdf(x: float) -> float:
-        half = x / 2.0
-        total = 0.0
-        term = 1.0
-        for j in range(terms):
-            if j > 0:
-                term *= half / j
-            total += term
-        return 1.0 - math.exp(-half) * total
-
-    def quantile(probability: float) -> float:
-        low, high = 0.0, 2.0
-        while cdf(high) < probability:
-            high *= 2.0
-        for _ in range(200):
-            mid = 0.5 * (low + high)
-            if cdf(mid) < probability:
-                low = mid
-            else:
-                high = mid
-        return 0.5 * (low + high)
-
     tail = (1.0 - confidence) / 2.0
-    return quantile(tail), quantile(1.0 - tail)
+    return (
+        chi_squared_quantile(tail, degrees_of_freedom),
+        chi_squared_quantile(1.0 - tail, degrees_of_freedom),
+    )
 
 
 @dataclass(frozen=True)

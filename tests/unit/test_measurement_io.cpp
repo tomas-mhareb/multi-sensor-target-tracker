@@ -10,7 +10,6 @@
 #include "mstt/io/MeasurementReader.hpp"
 #include "mstt/io/RunSummary.hpp"
 #include "mstt/io/TrackWriter.hpp"
-#include "mstt/tracking/SingleTargetTracker.hpp"
 
 #include <gtest/gtest.h>
 
@@ -30,8 +29,6 @@ using mstt::io::MeasurementReader;
 using mstt::io::read_sensor_positions;
 using mstt::io::TrackRecord;
 using mstt::io::TrackWriter;
-using mstt::tracking::SingleTargetTracker;
-using mstt::tracking::TrackerConfig;
 
 /// A scratch file that removes itself, so a failing test cannot leave litter that a
 /// later run then reads.
@@ -67,28 +64,6 @@ std::string radar_line(long long meas_id, double t_s, double range_m, double bea
            "\"values\": {\"range_m\": " +
            std::to_string(range_m) + ", \"bearing_rad\": " + std::to_string(bearing_rad) +
            "}, \"covariance\": [[4.0, 0.0], [0.0, 0.00030461742]]}\n";
-}
-
-Measurement make_measurement(long long meas_id, double t_s, double range_m, double bearing_rad,
-                             const std::string& sensor_type = "radar",
-                             const std::string& frame = "polar",
-                             std::vector<std::string> names = {"range_m", "bearing_rad"}) {
-    Measurement measurement;
-    measurement.meas_id = meas_id;
-    measurement.t_s = t_s;
-    measurement.sensor_id = "radar_0";
-    measurement.sensor_type = sensor_type;
-    measurement.frame = frame;
-    measurement.value_names = std::move(names);
-    measurement.values = {range_m, bearing_rad};
-    measurement.covariance = Eigen::Matrix2d::Zero();
-    measurement.covariance(0, 0) = 4.0;
-    measurement.covariance(1, 1) = 0.00030461742;
-    return measurement;
-}
-
-std::map<std::string, CartesianPoint> radar_at_origin() {
-    return {{"radar_0", CartesianPoint{0.0, 0.0}}};
 }
 
 } // namespace
@@ -281,105 +256,4 @@ TEST(TrackWriter, WritesOneLinePerRecordAtTheDocumentedPrecision) {
 
 TEST(TrackWriter, RejectsAnUnwritablePath) {
     EXPECT_THROW(TrackWriter("/nonexistent/directory/tracks.jsonl"), std::runtime_error);
-}
-
-// ------------------------------------------------------------------ tracker
-
-TEST(SingleTargetTracker, InitiatesOnTheFirstMeasurementAndUpdatesThereafter) {
-    SingleTargetTracker tracker(TrackerConfig{}, radar_at_origin());
-    EXPECT_FALSE(tracker.has_track());
-
-    const TrackRecord first = tracker.process(make_measurement(0, 0.0, 447.2136, 2.6779));
-    EXPECT_EQ(first.kind, "init");
-    EXPECT_EQ(first.track_id, 1);
-    EXPECT_TRUE(tracker.has_track());
-    // Velocity is unknown at initiation, so it is seeded at zero with a wide prior
-    // rather than guessed from a single point.
-    EXPECT_DOUBLE_EQ(first.state(mstt::core::kIdxVx), 0.0);
-    EXPECT_NEAR(first.covariance(mstt::core::kIdxVx, mstt::core::kIdxVx),
-                TrackerConfig{}.initial_velocity_sigma_mps *
-                    TrackerConfig{}.initial_velocity_sigma_mps,
-                1e-9);
-
-    const TrackRecord second = tracker.process(make_measurement(1, 0.1, 446.5, 2.6785));
-    EXPECT_EQ(second.kind, "update");
-    EXPECT_EQ(second.track_id, 1) << "one track, so the id must not change";
-    EXPECT_GT(second.nis, 0.0);
-}
-
-TEST(SingleTargetTracker, ReducesPositionUncertaintyOverASequence) {
-    SingleTargetTracker tracker(TrackerConfig{}, radar_at_origin());
-    const TrackRecord first = tracker.process(make_measurement(0, 0.0, 447.2136, 2.6779));
-
-    TrackRecord last = first;
-    for (int step = 1; step < 100; ++step) {
-        // A straight-line pass, generated analytically so the test needs no RNG.
-        const double t_s = static_cast<double>(step) * 0.1;
-        const double x_m = -400.0 + 8.0 * t_s;
-        const double y_m = 200.0 + 4.0 * t_s;
-        last = tracker.process(
-            make_measurement(step, t_s, std::hypot(x_m, y_m), std::atan2(y_m, x_m)));
-    }
-
-    EXPECT_LT(last.covariance.trace(), 0.05 * first.covariance.trace());
-    EXPECT_NEAR(last.state(mstt::core::kIdxVx), 8.0, 0.5);
-    EXPECT_NEAR(last.state(mstt::core::kIdxVy), 4.0, 0.5);
-    EXPECT_EQ(tracker.ambiguous_measurements(), 0);
-}
-
-TEST(SingleTargetTracker, CountsRepeatedTimestampsFromOneSensor) {
-    // The one symptom of missing association this class can see. Non-zero means the
-    // input needed a decision about which return belongs to the track and got none, so
-    // the run's accuracy figures are not valid.
-    SingleTargetTracker tracker(TrackerConfig{}, radar_at_origin());
-
-    static_cast<void>(tracker.process(make_measurement(0, 0.0, 447.0, 2.6779)));
-    static_cast<void>(tracker.process(make_measurement(1, 0.1, 446.0, 2.6785)));
-    static_cast<void>(tracker.process(make_measurement(2, 0.1, 900.0, 0.5)));
-
-    EXPECT_EQ(tracker.ambiguous_measurements(), 1);
-}
-
-TEST(SingleTargetTracker, RejectsANonRadarMeasurement) {
-    // A bearing-only camera measurement cannot be converted at all (ADR-004).
-    SingleTargetTracker tracker(TrackerConfig{}, radar_at_origin());
-
-    EXPECT_THROW(
-        static_cast<void>(tracker.process(make_measurement(0, 0.0, 400.0, 1.5, "camera", "image"))),
-        std::invalid_argument);
-}
-
-TEST(SingleTargetTracker, RejectsAMeasurementAlreadyInACartesianFrame) {
-    SingleTargetTracker tracker(TrackerConfig{}, radar_at_origin());
-
-    EXPECT_THROW(static_cast<void>(
-                     tracker.process(make_measurement(0, 0.0, 400.0, 1.5, "radar", "cartesian"))),
-                 std::invalid_argument);
-}
-
-TEST(SingleTargetTracker, RejectsValuesInTheWrongOrder) {
-    // The second half of the guard the reader's order-preserving parse provides. A
-    // swapped pair yields a covariance that is still valid and simply about the wrong
-    // quantities, so it must be rejected rather than detected later by its effects.
-    SingleTargetTracker tracker(TrackerConfig{}, radar_at_origin());
-
-    EXPECT_THROW(static_cast<void>(tracker.process(make_measurement(
-                     0, 0.0, 1.5, 400.0, "radar", "polar", {"bearing_rad", "range_m"}))),
-                 std::invalid_argument);
-}
-
-TEST(SingleTargetTracker, RejectsAMeasurementFromAnUnknownSensor) {
-    SingleTargetTracker tracker(TrackerConfig{}, {{"radar_1", CartesianPoint{0.0, 0.0}}});
-
-    EXPECT_THROW(static_cast<void>(tracker.process(make_measurement(0, 0.0, 400.0, 1.5))),
-                 std::invalid_argument);
-}
-
-TEST(SingleTargetTracker, AppliesTheSensorOffsetToTheInitialPosition) {
-    SingleTargetTracker tracker(TrackerConfig{}, {{"radar_0", CartesianPoint{-250.0, 75.0}}});
-
-    const TrackRecord record = tracker.process(make_measurement(0, 0.0, 100.0, 0.0));
-
-    EXPECT_NEAR(record.state(mstt::core::kIdxX), -150.0, 1e-9);
-    EXPECT_NEAR(record.state(mstt::core::kIdxY), 75.0, 1e-9);
 }

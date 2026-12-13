@@ -23,6 +23,7 @@ from mstt.analysis.metrics import (
     load_truth,
     measurement_baseline,
     read_manoeuvre_intervals,
+    read_sensor_positions_for_plot,
 )
 from mstt.io.track_jsonl import TrackEstimate
 
@@ -92,27 +93,99 @@ def test_assignment_maps_the_single_track_to_the_single_target():
     assert 7 != 3
 
 
-def test_assignment_refuses_more_than_one_track():
-    """A real truth-to-track assignment arrives with SYS-012 at V0.8.
+def test_assignment_solves_the_multi_target_case_globally():
+    """Two tracks, two targets, and the greedy answer is wrong.
 
-    Refusing is deliberate. Guessing the pairing -- by index, say -- is how a
-    multi-target tracker gets a flattering RMSE from a mapping nobody checked.
+    Costs are the Euclidean distances from the positions below:
+
+        track 1 -> target 1 =  3.00    track 1 -> target 2 = 60.07
+        track 2 -> target 1 =  8.00    track 2 -> target 2 = 68.00
+
+    Taking each track's own nearest target in turn gives track 1 target 1, which
+    forces track 2 onto target 2, for 71.00. Conceding target 1 to track 2 costs
+    68.07. Greedy assignment wearing a different hat has the same failure as greedy
+    association: it commits before looking.
+
+    A first version of this test asserted the swap for numbers where greedy and
+    global in fact agree, and the implementation was right to disagree with it.
     """
+    estimates = [
+        estimate(0.0, [3.0, 0.0, 0, 0], track_id=1),
+        estimate(0.0, [0.0, -8.0, 0, 0], track_id=2),
+    ]
+    truth = {
+        (1, 0.0): np.array([0.0, 0.0, 0.0, 0.0]),
+        (2, 0.0): np.array([0.0, 60.0, 0.0, 0.0]),
+    }
+
+    assignment = assign_tracks_to_targets(estimates, [1, 2], truth)
+
+    assert assignment == {1: 2, 2: 1}
+
+
+def test_assignment_pairs_ten_tracks_with_ten_targets():
+    """Scenario C's shape. Each track sits on its own target, offset slightly, and a
+    correct assignment is the identity pairing."""
+    estimates = [estimate(0.0, [float(i) * 100.0 + 0.5, 0.0, 0, 0], track_id=i) for i in range(10)]
+    truth = {(i, 0.0): np.array([float(i) * 100.0, 0.0, 0.0, 0.0]) for i in range(10)}
+
+    assignment = assign_tracks_to_targets(estimates, list(range(10)), truth)
+
+    assert assignment == {i: i for i in range(10)}
+
+
+def test_assignment_is_one_to_one():
+    """Two tracks that have both converged on the same target must still be given
+    different ones. A tracker that duplicated a track would otherwise score as if
+    both copies were correct."""
+    estimates = [
+        estimate(0.0, [0.1, 0.0, 0, 0], track_id=1),
+        estimate(0.0, [0.2, 0.0, 0, 0], track_id=2),
+    ]
+    truth = {
+        (1, 0.0): np.array([0.0, 0.0, 0.0, 0.0]),
+        (2, 0.0): np.array([500.0, 0.0, 0.0, 0.0]),
+    }
+
+    assignment = assign_tracks_to_targets(estimates, [1, 2], truth)
+
+    assert sorted(assignment.values()) == [1, 2]
+
+
+def test_assignment_refuses_unequal_counts():
+    """A missed or spurious track. Scoring the remainder would quietly report on a
+    subset; counting them is track continuity and false-track rate, SYS-012 at V0.8,
+    which needs V0.6's track management before either number means anything."""
     estimates = [
         estimate(0.0, [0, 0, 0, 0], track_id=1),
         estimate(0.0, [0, 0, 0, 0], track_id=2),
     ]
 
-    with pytest.raises(ValueError, match="exactly one track"):
+    with pytest.raises(ValueError, match="counts must match"):
         assign_tracks_to_targets(estimates, [1])
 
 
-def test_assignment_refuses_more_than_one_target():
-    with pytest.raises(ValueError, match="exactly one track"):
-        assign_tracks_to_targets([estimate(0.0, [0, 0, 0, 0])], [1, 2])
+def test_multi_target_assignment_requires_truth():
+    """Without it there is nothing to compute an assignment cost from, and silently
+    falling back to pairing by index is the failure this function exists to avoid."""
+    estimates = [
+        estimate(0.0, [0, 0, 0, 0], track_id=1),
+        estimate(0.0, [0, 0, 0, 0], track_id=2),
+    ]
+
+    with pytest.raises(ValueError, match="truth is required"):
+        assign_tracks_to_targets(estimates, [1, 2])
 
 
-# --------------------------------------------------------------------- errors
+def test_assignment_refuses_a_track_and_target_that_never_overlap():
+    estimates = [
+        estimate(0.0, [0, 0, 0, 0], track_id=1),
+        estimate(0.0, [0, 0, 0, 0], track_id=2),
+    ]
+    truth = {(1, 0.0): np.zeros(4), (2, 99.0): np.zeros(4)}
+
+    with pytest.raises(ValueError, match="share no timestamp"):
+        assign_tracks_to_targets(estimates, [1, 2], truth)
 
 
 def test_position_rmse_is_the_vector_norm_not_the_per_axis_value():
@@ -618,3 +691,30 @@ def test_evaluate_run_reports_only_the_whole_run_phase_for_a_straight_scenario(t
     metrics = evaluate_run(run_dir, settling_s=0.0)
 
     assert [e.phase for e in metrics.estimation] == ["all"]
+
+
+def test_read_sensor_positions_for_plot(tmp_path):
+    """A measurement is expressed relative to its own sensor.
+
+    This existed only inside the C++ engine until V0.5, and the plotting tool
+    converted measurements as though every radar sat at the origin. That was invisible
+    while every radar did, and displaced every measurement by 141 m the moment one
+    did not -- a plot that showed the filter missing its target by a wide margin when
+    it was in fact tracking correctly.
+    """
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+    (run_dir / "run_summary.json").write_text(
+        json.dumps({"sensor_positions": {"radar_0": [-100.0, -400.0], "radar_1": [0.0, 0.0]}})
+    )
+
+    positions = read_sensor_positions_for_plot(run_dir)
+
+    assert positions == {"radar_0": (-100.0, -400.0), "radar_1": (0.0, 0.0)}
+
+
+def test_read_sensor_positions_for_plot_tolerates_a_missing_summary(tmp_path):
+    run_dir = tmp_path / "run"
+    run_dir.mkdir()
+
+    assert read_sensor_positions_for_plot(run_dir) == {}

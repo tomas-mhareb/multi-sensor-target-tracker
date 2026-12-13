@@ -101,6 +101,11 @@ Four stages: simulate in Python, track in C++, score in Python, plot in Python.
 ./build/apps/tracker --run data/runs/H_manoeuvring --q 0.5
 ```
 
+The tracker's flags: `--q` sets the process noise intensity, `--gate` the gating
+probability (default 0.9999; see the V0.5 notes in
+[`test-results.md`](test-results.md) for why it is not the textbook 0.99),
+`--out` the output path.
+
 ```bash
 .venv/bin/python -m mstt.analysis.evaluate --run data/runs/H_manoeuvring
 ```
@@ -122,10 +127,15 @@ Substitute any scenario name for `H_manoeuvring`. The eight available are in
 | `F_false_alarms` | Clutter-dominated |
 | `G_single_clean` | **V0.3 evaluation scenario.** Constant velocity, no clutter |
 | `H_manoeuvring` | **V0.4 tuning scenario.** Two opposing 90 degree turns |
+| `C_multi_target` | **V0.5 SYS-007 scenario.** Ten targets, radar added at V0.5 |
+| `D_crossing` | **V0.5 association scenario.** Two targets crossing at zero separation |
 
-Only `G_single_clean` and `H_manoeuvring` can be tracked end to end at V0.4. The
-others either have no sensors or contain clutter, and data association does not arrive
-until V0.5.
+Four of the eight can be tracked end to end at V0.5: `G_single_clean`,
+`H_manoeuvring`, `C_multi_target` and `D_crossing`. The other four contain clutter.
+V0.5 initiates a track for every unassociated measurement and never deletes one, so a
+cluttered run grows the track list without bound -- the tracker refuses past a ceiling
+and the app exits non-zero with a warning rather than producing a plausible-looking
+answer. Track management is SYS-008 at V0.6.
 
 ### Choosing a plot
 
@@ -190,6 +200,18 @@ Expect, after a 5 s settling window:
 | Velocity RMSE | 0.6692 m/s | 1.7119 m/s |
 | Mean NIS | 1.8717 | 2.0026 |
 | Mean NEES, turning phase | — | 9.188 |
+
+And for the two multi-target scenarios:
+
+```bash
+for s in C_multi_target D_crossing; do .venv/bin/python -m mstt.sim.run --scenario "config/scenarios/$s.yaml" && ./build/apps/tracker --run "data/runs/$s" --q 0.5 && .venv/bin/python -m mstt.analysis.evaluate --run "data/runs/$s"; done
+```
+
+| | `C_multi_target` | `D_crossing` |
+|---|---|---|
+| Tracks held | 10 | 2 |
+| Position RMSE | 2.1830 m | 1.6927 m |
+| Mean NIS | 1.9396 | 1.9681 |
 
 These are exact, not approximate: the pipeline is deterministic for a fixed seed
 (SYS-003).

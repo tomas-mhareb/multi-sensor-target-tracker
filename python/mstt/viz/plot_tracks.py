@@ -29,7 +29,12 @@ matplotlib.use("Agg")
 
 import matplotlib.pyplot as plt  # noqa: E402
 
-from mstt.analysis.metrics import TIME_DECIMALS, load_truth  # noqa: E402
+from mstt.analysis.metrics import (  # noqa: E402
+    TIME_DECIMALS,
+    assign_tracks_to_targets,
+    load_truth,
+    read_sensor_positions_for_plot,
+)
 from mstt.io.measurement_jsonl import read_measurements_jsonl  # noqa: E402
 from mstt.io.track_jsonl import read_tracks_jsonl  # noqa: E402
 from mstt.sensors.geometry import polar_to_cartesian  # noqa: E402
@@ -53,29 +58,33 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
 
     truth_times = sorted({t_s for _, t_s in truth})
     target_ids = sorted({target_id for target_id, _ in truth})
-    truth_xy = np.array([truth[(target_ids[0], t_s)][:2] for t_s in truth_times])
 
-    measurements_xy = np.array(
-        [
-            polar_to_cartesian(m.values["range_m"], m.values["bearing_rad"])
-            for m in read_measurements_jsonl(run_dir / "measurements.jsonl")
-        ]
-    )
+    # Each track is scored and drawn against the target it was assigned to, by the
+    # same global solver the tracker uses for measurements. Three separate defects
+    # lived here until V0.5, all hidden by every scenario having one target and a
+    # radar at the site datum: truth was taken from target_ids[0] regardless, the
+    # error was computed against that one target for every track, and all tracks
+    # were drawn as a single polyline that zig-zagged between them. None of it
+    # raised; the plot simply showed something that was not true.
+    assignment = assign_tracks_to_targets(estimates, target_ids, truth)
+
+    by_track: dict[int, list] = {}
+    for estimate in estimates:
+        by_track.setdefault(estimate.track_id, []).append(estimate)
+
+    # A measurement is relative to its own sensor, so the conversion needs the
+    # sensor's position. Omitting it drew every measurement offset by the radar's
+    # own coordinates -- invisible while every radar sat at the origin, and a 141 m
+    # displacement the moment one did not.
+    sensors = read_sensor_positions_for_plot(run_dir)
+    measurements_xy = []
+    for measurement in read_measurements_jsonl(run_dir / "measurements.jsonl"):
+        local = polar_to_cartesian(measurement.values["range_m"], measurement.values["bearing_rad"])
+        origin = sensors.get(measurement.sensor_id, (0.0, 0.0))
+        measurements_xy.append((local[0] + origin[0], local[1] + origin[1]))
+    measurements_xy = np.array(measurements_xy) if measurements_xy else np.empty((0, 2))
 
     times = np.array([e.t_s for e in estimates])
-    states = np.array([e.state for e in estimates])
-    # Matched to truth at the same resolution both files are written at, so the join is
-    # exact rather than approximately right.
-    matched_truth = np.array([truth[(target_ids[0], round(t_s, TIME_DECIMALS))] for t_s in times])
-    position_error_m = np.linalg.norm(states[:, :2] - matched_truth[:, :2], axis=1)
-
-    # The filter's own prediction of its position error, as one sigma. Taken as the
-    # trace of the position block rather than a single axis: that is the expected
-    # squared distance, which is what position_error_m measures.
-    predicted_sigma_m = np.array(
-        [np.sqrt(e.covariance[0, 0] + e.covariance[1, 1]) for e in estimates]
-    )
-
     update_mask = np.array([e.is_update for e in estimates])
     nis = np.array([e.nis for e in estimates])
     lower, upper = chi_squared_two_dof_interval(0.95)
@@ -95,23 +104,35 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
             label=f"radar measurements ({len(measurements_xy)})",
             zorder=1,
         )
-    ax.plot(
-        truth_xy[:, 0],
-        truth_xy[:, 1],
-        color=TRUTH_COLOUR,
-        linewidth=1.6,
-        label="ground truth",
-        zorder=3,
-    )
-    ax.plot(
-        states[:, 0],
-        states[:, 1],
-        color=ESTIMATE_COLOUR,
-        linewidth=1.4,
-        label="filter estimate",
-        zorder=4,
-    )
-    ax.scatter([0.0], [0.0], marker="^", s=90, color="#333333", label="radar", zorder=5)
+    for index, target_id in enumerate(target_ids):
+        xy = np.array([truth[(target_id, t_s)][:2] for t_s in truth_times])
+        ax.plot(
+            xy[:, 0],
+            xy[:, 1],
+            color=TRUTH_COLOUR,
+            linewidth=1.6,
+            label="ground truth" if index == 0 else None,
+            zorder=3,
+        )
+
+    for index, (_track_id, rows) in enumerate(sorted(by_track.items())):
+        xy = np.array([e.state[:2] for e in rows])
+        ax.plot(
+            xy[:, 0],
+            xy[:, 1],
+            color=ESTIMATE_COLOUR,
+            linewidth=1.4,
+            # One entry however many tracks there are: they share a colour so the
+            # eye reads estimate-versus-truth rather than track-versus-track, and
+            # ten identical swatches would be noise.
+            label=f"filter estimate ({len(by_track)} track{'s' if len(by_track) != 1 else ''})"
+            if index == 0
+            else None,
+            zorder=4,
+        )
+
+    for sensor_id, (sx, sy) in sorted(sensors.items()):
+        ax.scatter([sx], [sy], marker="^", s=90, color="#333333", label=sensor_id, zorder=5)
     ax.set_xlabel("x — East (m)")
     ax.set_ylabel("y — North (m)")
     # Equal aspect, always. On unequal axes a circular uncertainty looks elliptical and
@@ -124,19 +145,44 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
     # and the measurement scatter collapses to a line. Keeping the sensor in frame is
     # worth it -- it is what explains the scatter's orientation -- so the detail goes
     # in an inset rather than the full view being cropped.
-    _add_zoom_inset(ax, truth_xy, measurements_xy, states[:, :2])
+    _add_zoom_inset(
+        ax,
+        [np.array([truth[(t, s)][:2] for s in truth_times]) for t in target_ids],
+        measurements_xy,
+        [np.array([e.state[:2] for e in rows]) for _, rows in sorted(by_track.items())],
+    )
 
     # ----------------------------------------------------- error against time
     ax = axes[1]
-    ax.plot(times, position_error_m, color=ESTIMATE_COLOUR, linewidth=1.0, label="position error")
-    ax.plot(
-        times,
-        predicted_sigma_m,
-        color=BOUND_COLOUR,
-        linewidth=1.0,
-        linestyle="--",
-        label="filter's own 1σ prediction",
-    )
+    for index, (track_id, rows) in enumerate(sorted(by_track.items())):
+        target_id = assignment[track_id]
+        track_times = np.array([e.t_s for e in rows])
+        error = np.array(
+            [
+                float(
+                    np.linalg.norm(
+                        e.state[:2] - truth[(target_id, round(e.t_s, TIME_DECIMALS))][:2]
+                    )
+                )
+                for e in rows
+            ]
+        )
+        sigma = np.array([np.sqrt(e.covariance[0, 0] + e.covariance[1, 1]) for e in rows])
+        ax.plot(
+            track_times,
+            error,
+            color=ESTIMATE_COLOUR,
+            linewidth=1.0,
+            label="position error" if index == 0 else None,
+        )
+        ax.plot(
+            track_times,
+            sigma,
+            color=BOUND_COLOUR,
+            linewidth=1.0,
+            linestyle="--",
+            label="filter's own 1σ prediction" if index == 0 else None,
+        )
     ax.set_xlabel("simulation time (s)")
     ax.set_ylabel("position error (m)")
     ax.set_ylim(bottom=0.0)
@@ -171,14 +217,19 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
     return output
 
 
-def _add_zoom_inset(ax, truth_xy, measurements_xy, estimate_xy, half_width_m: float = 35.0):
-    """Inset over a short section at the midpoint of the trajectory.
+def _add_zoom_inset(ax, truth_paths, measurements_xy, estimate_paths, half_width_m: float = 35.0):
+    """Inset over a short section at the midpoint of the first target's trajectory.
 
-    Sized so that the radar's cross-range error -- about 7.8 m one sigma at this
-    range -- spans a visible fraction of the window. Any wider and the three curves
-    overlap into one line, which is the impression a tracking plot must not give.
+    Sized so that the radar's cross-range error -- about 7.8 m one sigma at these
+    ranges -- spans a visible fraction of the window. Any wider and the curves overlap
+    into one line, which is the impression a tracking plot must not give.
+
+    Takes a **list** of paths per layer rather than one array each. Concatenating
+    several tracks into a single polyline draws a line from the end of one to the
+    start of the next, which at V0.5 filled the inset with a solid block of
+    criss-crossing segments -- the same defect the main panel had.
     """
-    centre = truth_xy[len(truth_xy) // 2]
+    centre = truth_paths[0][len(truth_paths[0]) // 2]
     inset = ax.inset_axes((0.56, 0.06, 0.42, 0.42))
 
     if measurements_xy.size:
@@ -190,8 +241,10 @@ def _add_zoom_inset(ax, truth_xy, measurements_xy, estimate_xy, half_width_m: fl
             alpha=0.7,
             zorder=1,
         )
-    inset.plot(truth_xy[:, 0], truth_xy[:, 1], color=TRUTH_COLOUR, linewidth=1.8, zorder=3)
-    inset.plot(estimate_xy[:, 0], estimate_xy[:, 1], color=ESTIMATE_COLOUR, linewidth=1.6, zorder=4)
+    for path in truth_paths:
+        inset.plot(path[:, 0], path[:, 1], color=TRUTH_COLOUR, linewidth=1.8, zorder=3)
+    for path in estimate_paths:
+        inset.plot(path[:, 0], path[:, 1], color=ESTIMATE_COLOUR, linewidth=1.6, zorder=4)
 
     inset.set_xlim(centre[0] - half_width_m, centre[0] + half_width_m)
     inset.set_ylim(centre[1] - half_width_m, centre[1] + half_width_m)
