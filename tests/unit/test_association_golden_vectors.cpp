@@ -13,6 +13,11 @@
 // vectors.py asserts the reference still produces the committed file; this asserts
 // the engine produces the same, and together they close the loop.
 //
+// Each case carries log_determinants, one ln|S| per track, from which the cost is
+// rebuilt here rather than read from the file -- so the replay checks ADR-018's cost
+// function and not only the solver downstream of it. Cases predating V0.7 carry
+// zeros, which makes the cost identically the NIS.
+//
 // What is compared is governed by ADR-015. Total cost and pair count always, because
 // both are invariant across equally optimal assignments; the pairing itself only for
 // cases the generator marked as having a unique optimum. Comparing pairings
@@ -23,6 +28,7 @@ namespace {
 
 using Csv = mstt::test::CsvTable;
 using mstt::tracking::associate;
+using mstt::tracking::association_cost;
 using mstt::tracking::kUnassigned;
 
 constexpr double kCrossLanguageTolerance = 1e-12;
@@ -77,6 +83,27 @@ Eigen::MatrixXd matrix_of(const std::map<std::string, std::string>& row) {
     return matrix;
 }
 
+Eigen::VectorXd log_determinants_of(const std::map<std::string, std::string>& row) {
+    const auto rows = static_cast<Eigen::Index>(Csv::number(row, "tracks"));
+    const std::vector<double> values = split_numbers(Csv::text(row, "log_determinants"));
+    EXPECT_EQ(values.size(), static_cast<std::size_t>(rows)) << "case " << Csv::text(row, "case");
+    Eigen::VectorXd determinants(rows);
+    for (Eigen::Index r = 0; r < rows; ++r) {
+        determinants(r) = values[static_cast<std::size_t>(r)];
+    }
+    return determinants;
+}
+
+/// Gate on the NIS, minimise the cost rebuilt from the physical inputs.
+mstt::tracking::Assignment replay(const std::map<std::string, std::string>& row) {
+    const Eigen::MatrixXd nis = matrix_of(row);
+    const double threshold = Csv::number(row, "gate_threshold");
+    if (nis.size() == 0) {
+        return associate(nis, threshold);
+    }
+    return associate(nis, threshold, association_cost(nis, log_determinants_of(row)));
+}
+
 } // namespace
 
 TEST(AssociationGoldenVectors, TheFileIsPresentAndCoversEnoughCases) {
@@ -101,7 +128,7 @@ TEST(AssociationGoldenVectors, TheFileCoversBothTheUniqueAndTheTiedCase) {
 TEST(AssociationGoldenVectors, TotalCostMatchesTheReference) {
     for (const auto& row : golden().rows()) {
         const std::string name = Csv::text(row, "case");
-        const auto result = associate(matrix_of(row), Csv::number(row, "gate_threshold"));
+        const auto result = replay(row);
 
         EXPECT_NEAR(result.total_cost, Csv::number(row, "total_cost"), kCrossLanguageTolerance)
             << "case " << name;
@@ -114,7 +141,7 @@ TEST(AssociationGoldenVectors, PairCountMatchesTheReference) {
     // uniquely into admissible costs plus a fixed number of sentinels.
     for (const auto& row : golden().rows()) {
         const std::string name = Csv::text(row, "case");
-        const auto result = associate(matrix_of(row), Csv::number(row, "gate_threshold"));
+        const auto result = replay(row);
 
         EXPECT_EQ(result.pairs.size(), static_cast<std::size_t>(Csv::number(row, "pair_count")))
             << "case " << name;
@@ -130,7 +157,7 @@ TEST(AssociationGoldenVectors, TheExactPairingMatchesWhereTheOptimumIsUnique) {
             continue;
         }
         const std::string name = Csv::text(row, "case");
-        const auto result = associate(matrix_of(row), Csv::number(row, "gate_threshold"));
+        const auto result = replay(row);
 
         EXPECT_EQ(result.pairs, split_pairs(Csv::text(row, "pairs"))) << "case " << name;
         ++checked;
@@ -143,7 +170,9 @@ TEST(AssociationGoldenVectors, NoSurvivingPairExceedsItsGate) {
         const Eigen::MatrixXd nis = matrix_of(row);
         const double threshold = Csv::number(row, "gate_threshold");
 
-        for (const auto& [track, measurement] : associate(nis, threshold).pairs) {
+        // Through replay, so the gate is exercised against the priced cost -- which is
+        // where gating on the cost instead of the NIS would show up.
+        for (const auto& [track, measurement] : replay(row).pairs) {
             EXPECT_LE(nis(track, measurement), threshold) << "case " << Csv::text(row, "case");
         }
     }
@@ -151,7 +180,7 @@ TEST(AssociationGoldenVectors, NoSurvivingPairExceedsItsGate) {
 
 TEST(AssociationGoldenVectors, EveryIndexAppearsAtMostOnce) {
     for (const auto& row : golden().rows()) {
-        const auto result = associate(matrix_of(row), Csv::number(row, "gate_threshold"));
+        const auto result = replay(row);
 
         std::set<int> tracks;
         std::set<int> measurements;

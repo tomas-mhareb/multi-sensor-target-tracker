@@ -220,6 +220,10 @@ def gated_cost_matrix(
     admissible = nis_values <= threshold
     rows, columns = nis_values.shape
     k = min(rows, columns)
+    # Bounds over the admissible costs only. Not load-bearing: including the others
+    # can only widen the range, so the sentinel only grows, and the inequality above is
+    # a lower bound. Kept so that both languages build the identical gated matrix
+    # rather than merely the identical assignment. See Association.cpp.
     if admissible.any():
         admissible_costs = cost_values[admissible]
         c_max = float(admissible_costs.max())
