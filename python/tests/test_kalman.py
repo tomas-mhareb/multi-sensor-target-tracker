@@ -8,6 +8,8 @@ the start, and the mathematics is the part worth checking here.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 import pytest
 
@@ -20,11 +22,14 @@ from mstt.sim.motion import (
     constant_velocity_transition,
     propagate,
 )
+from mstt.tracking.association import gate_threshold
 from mstt.tracking.kalman import (
     NEES_DOF,
+    NIS_DOF_POSITION,
     KalmanFilter,
     chi_squared_interval,
     chi_squared_two_dof_interval,
+    chi_squared_two_dof_truncated_moments,
     initial_covariance,
     normalized_estimation_error_squared,
     normalized_innovation_squared,
@@ -629,3 +634,95 @@ def test_the_general_interval_rejects_odd_or_non_positive_dof(dof):
     dependency to go with it, and nothing in this project has an odd statistic."""
     with pytest.raises(ValueError, match="positive and even"):
         chi_squared_interval(dof, 0.95)
+
+
+# ------------------------------------------- truncated chi-squared under a gate
+
+
+def test_truncated_moments_match_the_closed_form():
+    """The values a perfectly consistent gated filter should report.
+
+    At p = 0.99 a perfect filter's mean NIS is 1.906966, not 2.0, and the variance is
+    3.134472, not 2 * dof = 4. Both are load-bearing: V0.6 judges SYS-006 against them.
+    """
+    mean, variance = chi_squared_two_dof_truncated_moments(0.99)
+    assert mean == pytest.approx(1.9069662588689273, abs=1e-12)
+    assert variance == pytest.approx(3.1344723011156574, abs=1e-12)
+
+
+def test_truncated_moments_approach_the_untruncated_ones_as_the_gate_opens():
+    previous_mean = 0.0
+    for probability in (0.5, 0.9, 0.99, 0.999, 0.9999, 0.999999):
+        mean, variance = chi_squared_two_dof_truncated_moments(probability)
+        assert mean > previous_mean, "a looser gate admits larger innovations"
+        assert mean < NIS_DOF_POSITION, "truncation can only lower the mean"
+        assert 0.0 < variance < 2.0 * NIS_DOF_POSITION
+        previous_mean = mean
+
+    mean, variance = chi_squared_two_dof_truncated_moments(1.0 - 1e-12)
+    assert mean == pytest.approx(2.0, abs=1e-9)
+    assert variance == pytest.approx(4.0, abs=1e-8)
+
+
+def test_truncated_moments_agree_with_numerical_quadrature():
+    """An independent check of the integration done by hand in the closed form.
+
+    A chi-squared variable with 2 degrees of freedom is exponential with mean 2, so
+    the truncated moments are integrals of ``x^k e^(-x/2) / 2`` over ``[0, t]``. These
+    are integrated numerically here and analytically in the implementation; agreeing
+    to eight decimals establishes that the by-parts algebra was done correctly, which
+    no amount of self-consistency in the formula would.
+    """
+    for probability in (0.5, 0.9, 0.99, 0.999, 0.9999):
+        threshold = -2.0 * math.log(1.0 - probability)
+        grid = np.linspace(0.0, threshold, 400_001)
+        density = 0.5 * np.exp(-grid / 2.0)
+        mass = np.trapezoid(density, grid)
+        quad_mean = np.trapezoid(grid * density, grid) / mass
+        quad_second = np.trapezoid(grid * grid * density, grid) / mass
+
+        mean, variance = chi_squared_two_dof_truncated_moments(probability)
+
+        assert mean == pytest.approx(quad_mean, abs=1e-8)
+        assert variance == pytest.approx(quad_second - quad_mean**2, abs=1e-7)
+
+
+def test_truncated_moments_agree_with_a_sampled_distribution():
+    """A third check, against samples rather than against another integral.
+
+    Quadrature verifies the algebra; sampling verifies that the quantity being
+    integrated is the one the gate actually produces -- that is, the distribution of
+    NIS values conditioned on passing the test, rather than something adjacent to it.
+    """
+    rng = np.random.default_rng(20260915)
+    samples = rng.exponential(scale=2.0, size=2_000_000)
+
+    for probability in (0.9, 0.99, 0.999):
+        threshold = -2.0 * math.log(1.0 - probability)
+        kept = samples[samples <= threshold]
+        mean, variance = chi_squared_two_dof_truncated_moments(probability)
+
+        # Tolerance from the standard error of the sample mean, generously widened.
+        assert mean == pytest.approx(float(kept.mean()), abs=0.01)
+        assert variance == pytest.approx(float(kept.var()), abs=0.02)
+
+
+def test_truncated_moments_reject_a_probability_outside_the_open_interval():
+    """A gate of 0 accepts nothing and a gate of 1 has no threshold at all. Neither is
+    a run, and neither should quietly produce a number.
+    """
+    for probability in (0.0, 1.0, -0.5, 1.5):
+        with pytest.raises(ValueError, match="gate_probability"):
+            chi_squared_two_dof_truncated_moments(probability)
+
+
+def test_the_gate_threshold_is_the_point_the_truncation_happens_at():
+    """Ties the two halves together: the quantile the gate uses to accept a
+    measurement is the same threshold these moments integrate up to. If one were ever
+    changed without the other, the expectation would describe a gate the tracker is
+    not using.
+    """
+    for probability in (0.9, 0.99, 0.999):
+        assert gate_threshold(probability) == pytest.approx(
+            -2.0 * math.log(1.0 - probability), abs=1e-12
+        )

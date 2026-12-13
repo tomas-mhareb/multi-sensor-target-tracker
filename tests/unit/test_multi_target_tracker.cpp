@@ -2,8 +2,10 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cmath>
 #include <map>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -154,7 +156,7 @@ TEST(MultiTargetTracker, AMissedDetectionLeavesTheTrackAliveAndCountsTheMiss) {
     tracker.process_scan({radar_at(2, 0.2, -500.0, 0.0)});
 
     EXPECT_EQ(tracker.track_count(), 2U);
-    EXPECT_EQ(tracker.tracks()[0].consecutive_misses, 1);
+    EXPECT_EQ(tracker.tracks()[0].lifecycle.consecutive_misses, 1);
 }
 
 TEST(MultiTargetTracker, RejectsAScanThatMixesTimestamps) {
@@ -342,4 +344,260 @@ TEST(MultiTargetTracker, RejectsAMeasurementAlreadyInACartesianFrame) {
     scan[0].frame = "cartesian";
 
     EXPECT_THROW(static_cast<void>(tracker.process_scan(scan)), std::invalid_argument);
+}
+
+// ---------------------------------------------------------------------------
+// V0.6: the track lifecycle inside the tracking cycle.
+//
+// TrackLifecycle's own tests establish that the state machine is correct. These
+// establish that the tracker drives it correctly -- which scans count, which tracks
+// are advanced, what reaches the output, and when a track leaves the list.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+using mstt::logging::Logger;
+using mstt::logging::Severity;
+using mstt::tracking::TrackLifecycleConfig;
+using mstt::tracking::TrackStatus;
+
+/// A tracker with a named lifecycle, so each test states the M/N/K it depends on
+/// rather than inheriting the defaults and breaking when they change.
+MultiTargetTracker make_tracker_with(const int confirm_hits, const int confirm_window_scans,
+                                     const int delete_misses, Logger* logger = nullptr) {
+    MultiTargetTrackerConfig config;
+    config.lifecycle.confirm_hits = confirm_hits;
+    config.lifecycle.confirm_window_scans = confirm_window_scans;
+    config.lifecycle.delete_misses = delete_misses;
+    return MultiTargetTracker(config, origin_sensor(), logger);
+}
+
+/// Feed the same target along a straight line, one measurement per scan.
+std::vector<TrackRecord> walk(MultiTargetTracker& tracker, const int scans, const double x0 = 300.0,
+                              const double step = 1.0, long long first_meas_id = 0,
+                              const double t0 = 0.0) {
+    std::vector<TrackRecord> all;
+    for (int i = 0; i < scans; ++i) {
+        const auto records =
+            tracker.process_scan({radar_at(first_meas_id + i, t0 + 0.1 * static_cast<double>(i),
+                                           x0 + step * static_cast<double>(i), 0.0)});
+        all.insert(all.end(), records.begin(), records.end());
+    }
+    return all;
+}
+
+/// A scan far from everything, so no existing track can claim it. Used to make a scan
+/// arrive without feeding the track under test -- which is the only way to charge it a
+/// miss, because an absent scan is not a miss (ADR-016).
+Measurement elsewhere(const long long meas_id, const double t_s, const double x = -800.0,
+                      const double y = -800.0) {
+    return radar_at(meas_id, t_s, x, y);
+}
+
+} // namespace
+
+TEST(MultiTargetTrackerLifecycle, ATrackStartsTentative) {
+    auto tracker = make_tracker_with(3, 5, 4);
+    const auto records = tracker.process_scan({radar_at(0, 0.0, 300.0, 0.0)});
+
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(records[0].kind, "init");
+    EXPECT_EQ(records[0].status, "tentative");
+    EXPECT_EQ(tracker.track_count(), 1U);
+    EXPECT_EQ(tracker.confirmed_track_count(), 0U);
+    EXPECT_EQ(tracker.tracks_confirmed(), 0);
+}
+
+TEST(MultiTargetTrackerLifecycle, ConfirmsOnTheMthDetection) {
+    auto tracker = make_tracker_with(3, 5, 4);
+    const auto records = walk(tracker, 3);
+
+    ASSERT_EQ(records.size(), 3U);
+    EXPECT_EQ(records[0].status, "tentative");
+    EXPECT_EQ(records[1].status, "tentative");
+    EXPECT_EQ(records[2].status, "confirmed");
+    EXPECT_EQ(tracker.confirmed_track_count(), 1U);
+    EXPECT_EQ(tracker.tracks_confirmed(), 1);
+    EXPECT_EQ(tracker.tracks_deleted(), 0);
+}
+
+TEST(MultiTargetTrackerLifecycle, ConfirmsOnInitiationWhenMIsOne) {
+    // The scan that initiates a track must have its status decided in that same scan,
+    // not one scan later. M = 1 is where that shows.
+    auto tracker = make_tracker_with(1, 5, 4);
+    const auto records = tracker.process_scan({radar_at(0, 0.0, 300.0, 0.0)});
+
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(records[0].kind, "init");
+    EXPECT_EQ(records[0].status, "confirmed");
+}
+
+TEST(MultiTargetTrackerLifecycle, ATrackInitiatedInThisScanIsNotChargedAMissForIt) {
+    // A track initiated in a scan has already accounted for that scan: one detection,
+    // in one scan. Advancing it again would charge it a miss for the scan that created
+    // it, and with K = 1 that would delete every track the instant it was born.
+    auto tracker = make_tracker_with(3, 5, 1);
+    const auto records = tracker.process_scan({radar_at(0, 0.0, 300.0, 0.0)});
+
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(records[0].status, "tentative");
+    EXPECT_EQ(tracker.track_count(), 1U);
+    EXPECT_EQ(tracker.tracks_deleted(), 0);
+}
+
+TEST(MultiTargetTrackerLifecycle, DeletesATentativeTrackThatNeverConfirms) {
+    auto tracker = make_tracker_with(3, 3, 99);
+    tracker.process_scan({radar_at(0, 0.0, 300.0, 0.0)});
+    tracker.process_scan({elsewhere(1, 0.1)});
+    const auto records = tracker.process_scan({elsewhere(2, 0.2)});
+
+    // The first track reached one detection in three scans, short of three.
+    EXPECT_EQ(tracker.tracks_deleted(), 1);
+    EXPECT_EQ(tracker.tracks_deleted_unconfirmed(), 1);
+
+    const auto deleted = std::find_if(records.begin(), records.end(),
+                                      [](const TrackRecord& r) { return r.kind == "delete"; });
+    ASSERT_NE(deleted, records.end()) << "a deleted track must say so in the output";
+    EXPECT_EQ(deleted->track_id, 1);
+    EXPECT_EQ(deleted->status, "deleted");
+    EXPECT_EQ(deleted->meas_id, mstt::io::kNoMeasId);
+    EXPECT_EQ(deleted->nis, 0.0);
+    EXPECT_EQ(deleted->sensor_id, "radar_0") << "the scan being processed, not a measurement";
+}
+
+TEST(MultiTargetTrackerLifecycle, DeletesAConfirmedTrackAfterKConsecutiveMisses) {
+    auto tracker = make_tracker_with(2, 99, 3);
+    walk(tracker, 2);
+    ASSERT_EQ(tracker.confirmed_track_count(), 1U);
+
+    tracker.process_scan({elsewhere(10, 0.2)});
+    tracker.process_scan({elsewhere(11, 0.3)});
+    EXPECT_EQ(tracker.tracks_deleted(), 0) << "two misses is not three";
+
+    tracker.process_scan({elsewhere(12, 0.4)});
+    EXPECT_EQ(tracker.tracks_deleted(), 1);
+    EXPECT_EQ(tracker.tracks_deleted_unconfirmed(), 0) << "this one had confirmed";
+}
+
+TEST(MultiTargetTrackerLifecycle, ADeletedTrackLeavesTheList) {
+    auto tracker = make_tracker_with(2, 2, 99);
+    tracker.process_scan({radar_at(0, 0.0, 300.0, 0.0)});
+    tracker.process_scan({elsewhere(1, 0.1)});
+
+    // Track 1 failed its two-scan window; track 2 was initiated by the far measurement
+    // and is still inside its own.
+    ASSERT_EQ(tracker.track_count(), 1U);
+    EXPECT_EQ(tracker.tracks()[0].track_id, 2);
+    for (const auto& track : tracker.tracks()) {
+        EXPECT_NE(track.status, TrackStatus::Deleted) << "a deleted track must not be held";
+    }
+}
+
+TEST(MultiTargetTrackerLifecycle, ATrackUpdatedAndDeletedInOneScanEmitsBothInThatOrder) {
+    // M = 3, N = 3: a track whose third scan is a detection but whose second was not
+    // reaches two detections and is deleted on the very scan it was last updated. Both
+    // facts belong in the output, and the update must come first -- an unstable sort
+    // would be free to record the deletion before the last estimate.
+    auto tracker = make_tracker_with(3, 3, 99);
+    tracker.process_scan({radar_at(0, 0.0, 300.0, 0.0)});
+    tracker.process_scan({elsewhere(1, 0.1)});
+    const auto records = tracker.process_scan({radar_at(2, 0.2, 300.2, 0.0), elsewhere(3, 0.2)});
+
+    std::vector<std::string> kinds_for_track_1;
+    for (const auto& record : records) {
+        if (record.track_id == 1) {
+            kinds_for_track_1.push_back(record.kind);
+        }
+    }
+    ASSERT_EQ(kinds_for_track_1.size(), 2U) << "an update and a delete";
+    EXPECT_EQ(kinds_for_track_1[0], "update");
+    EXPECT_EQ(kinds_for_track_1[1], "delete");
+}
+
+TEST(MultiTargetTrackerLifecycle, TentativeTracksStillCompeteForMeasurements) {
+    // Status governs what is reported and what is deleted, never what may be
+    // associated. If a tentative track could not claim a measurement, a real target's
+    // first track would starve while its own detections initiated fresh tracks beside
+    // it, and it could never reach M.
+    auto tracker = make_tracker_with(99, 99, 99);
+    tracker.process_scan({radar_at(0, 0.0, 300.0, 0.0)});
+    ASSERT_EQ(tracker.confirmed_track_count(), 0U);
+
+    const auto records = tracker.process_scan({radar_at(1, 0.1, 300.1, 0.0)});
+
+    ASSERT_EQ(records.size(), 1U);
+    EXPECT_EQ(records[0].kind, "update") << "a tentative track claimed it";
+    EXPECT_EQ(records[0].status, "tentative");
+    EXPECT_EQ(tracker.tracks_initiated(), 1) << "no second track was started";
+}
+
+TEST(MultiTargetTrackerLifecycle, AMissNeedsAScanToArrive) {
+    // ADR-016. A scan in which the sensor detected nothing is absent from the stream,
+    // not present and empty, so a track coasting across a gap is charged no miss.
+    auto tracker = make_tracker_with(2, 99, 1);
+    walk(tracker, 2);
+    ASSERT_EQ(tracker.confirmed_track_count(), 1U);
+
+    // A ten-second gap, then the target again. With K = 1 the track would be deleted
+    // by any miss at all; it is not, because no scan arrived in between.
+    tracker.process_scan({radar_at(50, 10.0, 400.0, 0.0)});
+
+    EXPECT_EQ(tracker.tracks_deleted(), 0);
+    EXPECT_EQ(tracker.confirmed_track_count(), 1U);
+}
+
+TEST(MultiTargetTrackerLifecycle, AnEmptyScanChargesNoMissEither) {
+    auto tracker = make_tracker_with(2, 99, 1);
+    walk(tracker, 2);
+    ASSERT_EQ(tracker.confirmed_track_count(), 1U);
+
+    EXPECT_TRUE(tracker.process_scan({}).empty());
+    EXPECT_EQ(tracker.tracks_deleted(), 0);
+    EXPECT_EQ(tracker.confirmed_track_count(), 1U);
+}
+
+TEST(MultiTargetTrackerLifecycle, RejectsALifecycleThatCouldNeverConfirmAnything) {
+    // In the constructor, so a bad M/N/K stops the run before it starts rather than
+    // after it has processed every scan and reported nothing.
+    MultiTargetTrackerConfig config;
+    config.lifecycle.confirm_hits = 4;
+    config.lifecycle.confirm_window_scans = 3;
+    EXPECT_THROW(MultiTargetTracker(config, origin_sensor()), std::invalid_argument);
+}
+
+TEST(MultiTargetTrackerLifecycle, ReportsLifecycleEventsToItsLogger) {
+    std::ostringstream sink;
+    Logger logger(sink, Severity::Info);
+    auto tracker = make_tracker_with(2, 2, 99, &logger);
+
+    walk(tracker, 2);
+    // Distinct far positions, so neither starts a track that goes on to confirm: each
+    // is initiated alone and the first runs out of its two-scan window.
+    tracker.process_scan({elsewhere(10, 0.2, -800.0, -800.0)});
+    tracker.process_scan({elsewhere(11, 0.3, 800.0, -800.0)});
+
+    const std::string log = sink.str();
+    EXPECT_NE(log.find("confirmed on 2 detections"), std::string::npos) << log;
+    EXPECT_NE(log.find("deleted while tentative"), std::string::npos) << log;
+    EXPECT_NE(log.find("\"component\":\"lifecycle\""), std::string::npos) << log;
+}
+
+TEST(MultiTargetTrackerLifecycle, RunsWithoutALoggerAtAll) {
+    // A null logger is the absence of logging, not a logger that discards. Every test
+    // above that passes nothing exercises this; this one states it.
+    auto tracker = make_tracker_with(2, 3, 2);
+    EXPECT_NO_THROW(walk(tracker, 4));
+}
+
+TEST(MultiTargetTrackerLifecycle, EveryRecordCarriesAStatus) {
+    auto tracker = make_tracker_with(2, 3, 2);
+    const auto records = walk(tracker, 4);
+
+    ASSERT_FALSE(records.empty());
+    for (const auto& record : records) {
+        EXPECT_FALSE(record.status.empty()) << record.kind << " on track " << record.track_id;
+        EXPECT_TRUE(record.status == "tentative" || record.status == "confirmed" ||
+                    record.status == "deleted")
+            << record.status;
+    }
 }

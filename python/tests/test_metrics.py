@@ -28,9 +28,10 @@ from mstt.analysis.metrics import (
 from mstt.io.track_jsonl import TrackEstimate
 
 
-def estimate(t_s, state, nis=2.0, kind="update", track_id=1, covariance=None):
+def estimate(t_s, state, nis=2.0, kind="update", track_id=1, covariance=None, status="confirmed"):
     return TrackEstimate(
         kind=kind,
+        status=status,
         t_s=t_s,
         track_id=track_id,
         meas_id=0,
@@ -41,7 +42,22 @@ def estimate(t_s, state, nis=2.0, kind="update", track_id=1, covariance=None):
     )
 
 
-def write_run(tmp_path, truth_rows, track_records, measurements=None, key=None):
+TRACKER_CONFIG = {
+    "process_noise_intensity_mps3": 0.5,
+    "initial_velocity_sigma_mps": 20.0,
+    # 0.9999 rather than the engine's 0.99 default, so these fixtures' hand-chosen NIS
+    # values of exactly 2.0 are still judged against an expectation of effectively 2.0.
+    # A tight gate truncates the distribution and moves that expectation; the tests
+    # that care about truncation set the gate deliberately.
+    "gate_probability": 0.9999,
+    "confirm_hits": 3,
+    "confirm_window_scans": 5,
+    "delete_misses": 4,
+    "max_tracks": 500,
+}
+
+
+def write_run(tmp_path, truth_rows, track_records, measurements=None, key=None, config=None):
     """Build a run directory on disk, so metrics are read from files as in production."""
     run_dir = tmp_path / "run"
     run_dir.mkdir(exist_ok=True)
@@ -52,6 +68,7 @@ def write_run(tmp_path, truth_rows, track_records, measurements=None, key=None):
         writer.writerows(truth_rows)
 
     (run_dir / "tracks.jsonl").write_text("".join(json.dumps(r) + "\n" for r in track_records))
+    (run_dir / "tracker_config.json").write_text(json.dumps(config or TRACKER_CONFIG))
 
     if measurements is not None:
         (run_dir / "measurements.jsonl").write_text(
@@ -68,9 +85,10 @@ def write_run(tmp_path, truth_rows, track_records, measurements=None, key=None):
     return run_dir
 
 
-def track_record(t_s, state, nis=2.0, kind="update", meas_id=0):
+def track_record(t_s, state, nis=2.0, kind="update", meas_id=0, status="confirmed"):
     return {
         "kind": kind,
+        "status": status,
         "t_s": t_s,
         "track_id": 1,
         "meas_id": meas_id,
@@ -152,16 +170,47 @@ def test_assignment_is_one_to_one():
     assert sorted(assignment.values()) == [1, 2]
 
 
-def test_assignment_refuses_unequal_counts():
-    """A missed or spurious track. Scoring the remainder would quietly report on a
-    subset; counting them is track continuity and false-track rate, SYS-012 at V0.8,
-    which needs V0.6's track management before either number means anything."""
+def test_assignment_leaves_a_surplus_track_unassigned_rather_than_refusing(tmp_path):
+    """Until V0.6 this refused, assuming a tracker whose track count matched the
+    target count by construction. Track management made that false: a target dropped
+    and picked up again appears as two confirmed tracks, and refusing would have left
+    the scenarios V0.6 exists to handle as the only unscorable ones. The surplus is
+    reported by evaluate_run instead.
+    """
+    truth = {
+        (1, 0.0): np.array([0.0, 0.0, 0.0, 0.0]),
+        (1, 0.1): np.array([0.0, 0.0, 0.0, 0.0]),
+    }
     estimates = [
         estimate(0.0, [0, 0, 0, 0], track_id=1),
-        estimate(0.0, [0, 0, 0, 0], track_id=2),
+        estimate(0.1, [500, 500, 0, 0], track_id=2),
     ]
 
-    with pytest.raises(ValueError, match="counts must match"):
+    assignment = assign_tracks_to_targets(estimates, [1], truth)
+
+    assert assignment == {1: 1}, "the nearer track takes the one target"
+    assert 2 not in assignment
+
+
+def test_assignment_considers_only_confirmed_tracks():
+    """A tentative track is a candidate the tracker had not committed to. On a
+    cluttered run thousands are initiated and discarded; letting them compete would
+    hand the target to whichever piece of clutter sat nearest.
+    """
+    truth = {(1, 0.0): np.array([0.0, 0.0, 0.0, 0.0])}
+    estimates = [
+        estimate(0.0, [100, 0, 0, 0], track_id=1, status="confirmed"),
+        estimate(0.0, [1, 0, 0, 0], track_id=2, status="tentative"),
+    ]
+
+    assert assign_tracks_to_targets(estimates, [1], truth) == {1: 1}
+    assert assign_tracks_to_targets(estimates, [1], truth, confirmed_only=False) == {2: 1}
+
+
+def test_assignment_refuses_a_run_with_nothing_confirmed():
+    estimates = [estimate(0.0, [0, 0, 0, 0], track_id=1, status="tentative")]
+
+    with pytest.raises(ValueError, match="no confirmed tracks"):
         assign_tracks_to_targets(estimates, [1])
 
 
@@ -333,7 +382,55 @@ def test_a_badly_tuned_filter_fails_the_consistency_check():
 
 def test_consistency_rejects_a_run_with_no_updates():
     with pytest.raises(ValueError, match="no update estimates"):
-        consistency_metrics([estimate(0.0, [0, 0, 0, 0], kind="init")])
+        consistency_metrics([estimate(0.0, [0, 0, 0, 0], kind="init")], confirmed_only=False)
+
+
+def test_consistency_rejects_a_run_whose_updates_never_confirmed():
+    """On a cluttered scenario most tracks never confirm. A statistic over all of them
+    would average the filter's performance against targets together with its
+    performance against clutter, so the default filters -- and a run with nothing
+    confirmed has nothing to report rather than a figure about candidates.
+    """
+    with pytest.raises(ValueError, match="no confirmed update estimates"):
+        consistency_metrics([estimate(0.0, [0, 0, 0, 0], status="tentative")])
+
+
+def test_consistency_restricts_itself_to_confirmed_rows_by_default():
+    rows = [
+        estimate(0.0, [0, 0, 0, 0], nis=2.0, status="confirmed"),
+        estimate(0.1, [0, 0, 0, 0], nis=2.0, status="confirmed"),
+        estimate(0.2, [0, 0, 0, 0], nis=50.0, status="tentative"),
+    ]
+
+    assert consistency_metrics(rows).samples == 2
+    assert consistency_metrics(rows).mean_nis == pytest.approx(2.0)
+    assert consistency_metrics(rows, confirmed_only=False).samples == 3
+
+
+def test_a_gate_lowers_the_mean_a_perfect_filter_is_expected_to_report():
+    """A validation gate accepts a measurement only when its NIS is below
+    ``-2 ln(1 - p)``, so every recorded NIS is a sample from the truncated
+    distribution: the large innovations were rejected by the mechanism being measured.
+    Judging a correct filter against 2.0 under a tight gate reports an artefact.
+    """
+    rows = [estimate(0.1 * i, [0, 0, 0, 0], nis=2.0) for i in range(100)]
+
+    ungated = consistency_metrics(rows)
+    tight = consistency_metrics(rows, gate_probability=0.99)
+    loose = consistency_metrics(rows, gate_probability=0.9999)
+
+    assert ungated.gate_probability is None
+    assert ungated.expected_mean_nis == pytest.approx(2.0)
+    assert tight.expected_mean_nis == pytest.approx(1.906966, abs=1e-6)
+    assert loose.expected_mean_nis == pytest.approx(1.998158, abs=1e-6)
+
+    # The standard error narrows with the gate too, because the truncated variance is
+    # smaller. Using the nominal one would understate how far a mean has strayed.
+    assert tight.mean_nis_standard_error < ungated.mean_nis_standard_error
+    assert tight.mean_nis_standard_error == pytest.approx(math.sqrt(3.1344723 / 100), abs=1e-9)
+
+    # And so the same measured mean reads as further from expectation, not closer.
+    assert tight.mean_nis_deviation_se > ungated.mean_nis_deviation_se
 
 
 # ------------------------------------------------------------------- baseline

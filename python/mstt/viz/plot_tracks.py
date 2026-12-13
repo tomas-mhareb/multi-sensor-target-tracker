@@ -37,8 +37,12 @@ from mstt.analysis.metrics import (  # noqa: E402
 )
 from mstt.io.measurement_jsonl import read_measurements_jsonl  # noqa: E402
 from mstt.io.track_jsonl import read_tracks_jsonl  # noqa: E402
+from mstt.io.tracker_config import read_tracker_config  # noqa: E402
 from mstt.sensors.geometry import polar_to_cartesian  # noqa: E402
-from mstt.tracking.kalman import chi_squared_two_dof_interval  # noqa: E402
+from mstt.tracking.kalman import (  # noqa: E402
+    chi_squared_two_dof_interval,
+    chi_squared_two_dof_truncated_moments,
+)
 
 TRUTH_COLOUR = "#1b1b1b"
 ESTIMATE_COLOUR = "#c23b22"
@@ -68,9 +72,33 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
     # raised; the plot simply showed something that was not true.
     assignment = assign_tracks_to_targets(estimates, target_ids, truth)
 
+    # Three populations, and V0.6 is the first version where they differ. Drawing them
+    # alike would be the fourth defect in this function's history: on F_false_alarms
+    # that means 2371 polylines, 2368 of which are clutter the tracker correctly threw
+    # away, drawn over the one track that matters.
+    #
+    #   scored      -- confirmed and assigned a target. The result.
+    #   confirmed   -- confirmed with no target left to claim. A duplicate or a
+    #                  handover, and worth seeing: it is a real defect, not noise.
+    #   tentative   -- never confirmed. **Not drawn at all**, and the count goes in
+    #                  the subtitle instead. A tentative track sits exactly on the
+    #                  measurement that initiated it, so plotting 2368 of them adds
+    #                  nothing over the measurement scatter already there -- it only
+    #                  adds a legend entry pointing at marks nobody can see, which is
+    #                  worse than no entry.
+    confirmed_ids = {e.track_id for e in estimates if e.is_confirmed}
+    scored_ids = set(assignment)
+
     by_track: dict[int, list] = {}
     for estimate in estimates:
+        if estimate.is_delete:
+            # A delete row repeats the estimate the row before it already carried. On
+            # the trajectory panel it would draw a zero-length segment; in the error
+            # panel it would weight that instant twice.
+            continue
         by_track.setdefault(estimate.track_id, []).append(estimate)
+
+    confirmed_tracks = sorted((t, r) for t, r in by_track.items() if t in confirmed_ids)
 
     # A measurement is relative to its own sensor, so the conversion needs the
     # sensor's position. Omitting it drew every measurement offset by the radar's
@@ -84,13 +112,31 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
         measurements_xy.append((local[0] + origin[0], local[1] + origin[1]))
     measurements_xy = np.array(measurements_xy) if measurements_xy else np.empty((0, 2))
 
-    times = np.array([e.t_s for e in estimates])
-    update_mask = np.array([e.is_update for e in estimates])
-    nis = np.array([e.nis for e in estimates])
+    # The NIS panel shows the samples SYS-006 is computed from and no others: update
+    # rows of confirmed tracks. Including tentative rows would put the filter's
+    # performance against clutter on the same axes as its performance against targets.
+    gate_probability = read_tracker_config(run_dir).gate_probability
+    nis_rows = [e for e in estimates if e.is_update and e.is_confirmed]
+    times = np.array([e.t_s for e in nis_rows])
+    nis = np.array([e.nis for e in nis_rows])
     lower, upper = chi_squared_two_dof_interval(0.95)
+    expected_nis, _ = chi_squared_two_dof_truncated_moments(gate_probability)
 
     fig, axes = plt.subplots(3, 1, figsize=(10, 13), height_ratios=[2.0, 1.0, 1.0])
-    fig.suptitle(f"{run_dir.name} — tracker output", fontsize=14, y=0.995)
+    fig.suptitle(f"{run_dir.name} — tracker output", fontsize=14, y=1.005)
+    # The track census belongs on the figure, not only in the metrics file: a plot
+    # showing one clean track through F_false_alarms is a very different claim once
+    # the reader knows 2371 tracks were started to get it.
+    fig.text(
+        0.5,
+        0.983,
+        f"{len(by_track)} track{'s' if len(by_track) != 1 else ''} initiated, "
+        f"{len(confirmed_tracks)} confirmed, "
+        f"{len(scored_ids)} scored against a target",
+        ha="center",
+        fontsize=9,
+        color="#555555",
+    )
 
     # ------------------------------------------------------------- trajectory
     ax = axes[0]
@@ -115,17 +161,24 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
             zorder=3,
         )
 
-    for index, (_track_id, rows) in enumerate(sorted(by_track.items())):
+    for index, (track_id, rows) in enumerate(confirmed_tracks):
         xy = np.array([e.state[:2] for e in rows])
         ax.plot(
             xy[:, 0],
             xy[:, 1],
             color=ESTIMATE_COLOUR,
-            linewidth=1.4,
+            linewidth=1.4 if track_id in scored_ids else 0.9,
+            linestyle="-" if track_id in scored_ids else ":",
             # One entry however many tracks there are: they share a colour so the
             # eye reads estimate-versus-truth rather than track-versus-track, and
             # ten identical swatches would be noise.
-            label=f"filter estimate ({len(by_track)} track{'s' if len(by_track) != 1 else ''})"
+            label=f"filter estimate ({len(scored_ids)} scored"
+            + (
+                f", {len(confirmed_tracks) - len(scored_ids)} further confirmed"
+                if len(confirmed_tracks) > len(scored_ids)
+                else ""
+            )
+            + ")"
             if index == 0
             else None,
             zorder=4,
@@ -149,12 +202,17 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
         ax,
         [np.array([truth[(t, s)][:2] for s in truth_times]) for t in target_ids],
         measurements_xy,
-        [np.array([e.state[:2] for e in rows]) for _, rows in sorted(by_track.items())],
+        [np.array([e.state[:2] for e in rows]) for _, rows in confirmed_tracks],
     )
 
     # ----------------------------------------------------- error against time
     ax = axes[1]
-    for index, (track_id, rows) in enumerate(sorted(by_track.items())):
+    for index, (track_id, rows) in enumerate(confirmed_tracks):
+        if track_id not in assignment:
+            # A confirmed track with no target assigned. There is no truth to measure
+            # it against, so plotting an error for it would mean choosing a target on
+            # its behalf -- which is the defect this panel had until V0.5.
+            continue
         target_id = assignment[track_id]
         track_times = np.array([e.t_s for e in rows])
         error = np.array(
@@ -192,16 +250,24 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
     # ------------------------------------------------------- NIS against time
     ax = axes[2]
     ax.scatter(
-        times[update_mask],
-        nis[update_mask],
+        times,
+        nis,
         s=7,
         color=ESTIMATE_COLOUR,
         alpha=0.7,
-        label="NIS",
+        label=f"NIS ({len(nis_rows)} confirmed updates)",
     )
     ax.axhline(upper, color=BOUND_COLOUR, linestyle="--", linewidth=1.0)
     ax.axhline(lower, color=BOUND_COLOUR, linestyle="--", linewidth=1.0, label="95% bounds")
-    ax.axhline(2.0, color=TRUTH_COLOUR, linestyle=":", linewidth=1.0, label="expected mean (2)")
+    # Not 2.0. The gate truncates this very distribution, so the mean a perfectly
+    # consistent filter would show is the truncated one -- 1.9070 at p = 0.99.
+    ax.axhline(
+        expected_nis,
+        color=TRUTH_COLOUR,
+        linestyle=":",
+        linewidth=1.0,
+        label=f"expected mean under the gate ({expected_nis:.4f})",
+    )
     ax.set_xlabel("simulation time (s)")
     ax.set_ylabel("NIS")
     # Log scale: the statistic spans four orders of magnitude, and on a linear axis the
