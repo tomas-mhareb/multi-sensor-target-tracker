@@ -560,3 +560,76 @@ coordinated-turn model together — which is deferred rather than built, because
 case for it is now a measurement rather than an opinion and can be revisited with
 evidence. The coordinated-turn model it would need already exists in
 `mstt.sim.motion`.
+
+---
+
+## ADR-015 — Global nearest neighbour for data association
+
+**Status:** Accepted · V0.5
+
+**Context.** With one target the tracker could assume every measurement belonged to
+its one track. With several, that assumption is not approximate but absent: the filter
+mathematics of V0.3 is unchanged, and all of the new difficulty is deciding which
+measurement updates which track.
+
+**Options.**
+
+| Option | Assessment |
+|---|---|
+| Nearest neighbour — each measurement to its closest track, greedily | Rejected |
+| **Global nearest neighbour — minimum total cost under a one-to-one constraint** | **Accepted** |
+| JPDA or MHT — probabilistic or multi-hypothesis | Deferred |
+
+**Decision.** Gate on the Mahalanobis distance, then solve the assignment globally
+with the Hungarian algorithm.
+
+**Reasoning.**
+
+*Why not greedy.* Greedy nearest neighbour is order-dependent: process the
+measurements in a different order and get a different answer, from the same data. It
+can also hand one track two measurements, or take a track's best match and leave a
+second track with nothing but a poor one. The smallest case that shows it is two
+tracks and two measurements with costs `[[1, 2], [2, 9]]`: greedy takes the 1, which
+forces the 9, for 10. Conceding the first track its second choice costs 2 and frees
+the other column for 2, for 4. **This is not a corner case.** It is what happens when
+two targets pass close to one another, which is the situation association exists for
+and the reason scenario D is in the repository.
+
+*Why the one-to-one constraint is honest.* A target produces at most one detection per
+scan. That is a property of the sensor, not a simplification adopted for convenience,
+so a solver that enforces it is modelling the world rather than approximating it.
+
+*Why not JPDA or MHT.* Both are better in dense clutter, because both decline to
+commit: JPDA updates each track with a probability-weighted blend of every gated
+measurement, and MHT defers the decision by carrying hypotheses forward. Both are also
+a version's worth of work on their own -- MHT needs hypothesis trees and a pruning
+policy, without which it grows without bound -- and neither can be evaluated until
+track management exists to say when a hypothesis has died. Revisit after V0.6, with
+scenario F as the evidence.
+
+**Consequence: gating comes first, and is nearly free.** The test for whether a
+measurement could have come from a track is the squared Mahalanobis distance of the
+innovation, which is the NIS statistic already built at V0.3. Same quantity, different
+question: as a diagnostic NIS asks whether the filter is honest, and as a gate it asks
+whether a measurement is admissible. The gate uses the **one-sided** upper quantile,
+because a measurement agreeing with the prediction better than expected is not
+suspicious.
+
+**Consequence: the optimal assignment is not unique, but the optimal cost is.** When
+costs tie, two correct implementations can return different pairings. This is not
+hypothetical -- a symmetric geometry produces exact ties. The cross-language vectors
+of ADR-008 therefore compare **total cost**, which is well defined, and not the
+pairing, which is not. Within one implementation the result stays deterministic, as
+SYS-003 requires.
+
+**Consequence: inadmissible pairs are priced, not excluded.** The solver maintains
+dual potentials by adding and subtracting matrix entries, and two infinities meeting
+produce a NaN that propagates silently. Gated-out pairs therefore carry a large finite
+sentinel, derived from the matrix's own size so that one of them always outweighs every
+admissible pair combined. A pair the solver was forced into is discarded afterwards
+rather than trusted: the solver must assign every row it can, and being the least-bad
+option is not evidence.
+
+**Verification.** The solver is checked against brute force -- every permutation, for
+matrices small enough to enumerate exhaustively. A second library would establish only
+that two implementations agree; enumeration establishes that the answer is optimal.
