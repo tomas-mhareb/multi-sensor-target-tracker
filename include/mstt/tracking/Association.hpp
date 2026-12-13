@@ -45,16 +45,30 @@ inline constexpr int kUnassigned = -1;
 /// a track for the area of its own uncertainty ellipse, which is exactly the advantage
 /// the NIS handed out free.
 ///
+/// **Whether `ln|S|` is per-track or per-pair depends on the sensor model, and in this
+/// engine it is per-pair.** The textbook derivation takes `R` as a fixed sensor
+/// covariance, making `S = H P H' + R` a property of the track alone and `ln|S|`
+/// constant along each row. That is not this engine. ADR-004 feeds the filter
+/// *converted* radar measurements, whose covariance is the polar `R` sandwiched with
+/// the conversion Jacobian: `|R_xy| = r^2 sigma_r^2 sigma_theta^2`, a function of the
+/// measurement's own range. Measured over the shipped scenarios, `ln|R|` spans 0.478 on
+/// `G_single_clean`, 2.963 on `C_multi_target` and **19.447 on** `F_false_alarms`,
+/// where clutter is uniform in range across the radar's full reach -- against a gate of
+/// 18.421 at p = 0.9999. On the scenario ADR-017 was diagnosed on, the spread in
+/// `ln|R|` alone exceeds the whole gate, so collapsing it to one value per track would
+/// be a larger error than the one this function exists to fix.
+///
 /// @param nis_values `(tracks, measurements)` squared Mahalanobis distances.
-/// @param log_determinants `(tracks)` values of `ln|S|`. `S` depends on the track and
-///        not on the measurement, so this is a per-row penalty -- which is the whole
-///        reason the term can break a tie between two tracks wanting one measurement.
+/// @param log_determinants `ln|S|`. A single column is one value per track, broadcast
+///        along the row, which is correct for a sensor whose `R` does not vary -- an
+///        `Eigen::VectorXd` converts to exactly that. Otherwise `(tracks,
+///        measurements)`, one value per pair, which a converted measurement requires.
 /// @return `(tracks, measurements)` costs. **Not** necessarily non-negative: `ln|S|` is
 ///         negative whenever the uncertainty ellipse is under one squared unit of area,
 ///         so nothing downstream may assume a sign.
 /// @throws std::invalid_argument if the shapes disagree or either input is not finite.
 [[nodiscard]] Eigen::MatrixXd association_cost(const Eigen::MatrixXd& nis_values,
-                                               const Eigen::VectorXd& log_determinants);
+                                               const Eigen::MatrixXd& log_determinants);
 
 /// Squared Mahalanobis distance a measurement must fall under to be admissible.
 ///

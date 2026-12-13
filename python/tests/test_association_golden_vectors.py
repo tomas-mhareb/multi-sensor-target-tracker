@@ -44,10 +44,24 @@ def matrix_of(row) -> np.ndarray:
 
 
 def log_determinants_of(row) -> np.ndarray:
-    rows = int(row["tracks"])
+    """Per track or per pair, folded by counting.
+
+    The column holds either ``tracks`` values or ``tracks * measurements`` of them;
+    see the generator's docstring for why both forms exist. Where the two readings
+    are ambiguous -- a single measurement, or a single track with one measurement --
+    they coincide, so counting is enough to tell them apart.
+    """
+    rows, columns = int(row["tracks"]), int(row["measurements"])
     if rows == 0 or not row["log_determinants"]:
         return np.zeros(rows)
-    return np.array([float(v) for v in row["log_determinants"].split(";")])
+    values = np.array([float(v) for v in row["log_determinants"].split(";")])
+    if values.size == rows:
+        return values
+    assert values.size == rows * columns, (
+        f"case {row['case']}: {values.size} determinants for a {rows}x{columns} matrix, "
+        f"expected {rows} or {rows * columns}"
+    )
+    return values.reshape(rows, columns)
 
 
 def cost_of(row) -> np.ndarray | None:
@@ -159,9 +173,34 @@ def test_the_file_covers_both_priced_and_unpriced_cases():
     assert len(priced) < len(CASES), "no case keeps the pre-V0.7 cost"
 
 
-def test_a_tracks_log_determinant_is_recorded_once_per_track():
+def test_every_recorded_determinant_folds_to_one_of_the_two_shapes():
     for row in CASES:
-        assert len(log_determinants_of(row)) == int(row["tracks"]), f"case {row['case']}"
+        rows, columns = int(row["tracks"]), int(row["measurements"])
+        folded = log_determinants_of(row)
+
+        assert folded.shape in {(rows,), (rows, columns)}, f"case {row['case']}"
+
+
+def test_the_file_covers_both_the_per_track_and_the_per_pair_form():
+    """Per-track is the textbook form and per-pair is what this engine needs, since
+    ADR-004's converted measurement has |R| proportional to r squared. A suite holding
+    only one of them would verify half the function."""
+    shapes = {log_determinants_of(row).ndim for row in CASES}
+
+    assert 1 in shapes, "no case records one determinant per track"
+    assert 2 in shapes, "no case records one determinant per pair"
+
+
+def test_the_per_pair_case_spans_more_than_the_gate():
+    """per_pair_range_spread is built from measurements at 10 m, 300 m and 900 m, the
+    range spread F_false_alarms actually produces. If its own spread ever fell below
+    the gate the case would have stopped testing what it was built for."""
+    row = {r["case"]: r for r in CASES}["per_pair_range_spread"]
+    determinants = log_determinants_of(row)
+
+    assert determinants.ndim == 2
+    spread = determinants.max() - determinants.min()
+    assert spread > float(row["gate_threshold"]), f"spread {spread:.4f} no longer exceeds the gate"
 
 
 def test_the_isolating_pair_of_cases_disagrees_on_the_winner():

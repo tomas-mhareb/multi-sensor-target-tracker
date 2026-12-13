@@ -68,12 +68,29 @@ def association_cost(nis_values: np.ndarray, log_determinants: np.ndarray) -> np
     gives the expression above. The ``ln|S|`` term charges a track for the area of its
     own uncertainty ellipse, which is exactly the advantage the NIS handed out free.
 
+    **Whether this is a per-track or a per-pair quantity depends on the sensor model,
+    and in this engine it is per-pair.** The textbook derivation takes ``R`` as a fixed
+    sensor covariance, which makes ``S = H P H' + R`` a property of the track alone and
+    ``ln|S|`` a penalty constant along each row. That is not this engine. ADR-004 feeds
+    the filter *converted* radar measurements, whose covariance is the polar ``R``
+    sandwiched with the conversion Jacobian, giving ``|R_xy| = r^2 sigma_r^2
+    sigma_theta^2`` -- a function of the measurement's own range. Measured over the
+    shipped scenarios, ``ln|R|`` spans 0.478 on ``G_single_clean``, 2.963 on
+    ``C_multi_target`` and **19.447 on** ``F_false_alarms``, where clutter is uniform in
+    range across the radar's full reach. The gate at p = 0.9999 is 18.421, so on the
+    scenario ADR-017 was diagnosed on, the spread in ``ln|R|`` alone exceeds the whole
+    gate. Collapsing it to one value per track would be a larger error than the one
+    this function exists to fix.
+
+    Both forms are accepted, because the per-track form is the right one for a constant
+    ``R`` and is what the textbook result describes.
+
     Args:
         nis_values: ``(tracks, measurements)`` squared Mahalanobis distances.
-        log_determinants: ``(tracks,)`` values of ``ln|S|``, one per track. ``S``
-            depends on the track and not on the measurement, so this is a per-row
-            penalty, and that is the whole reason the term can break a tie between
-            two tracks competing for one measurement.
+        log_determinants: ``ln|S|``, either ``(tracks,)`` -- one per track, broadcast
+            along the row, for a sensor whose ``R`` does not vary -- or
+            ``(tracks, measurements)``, one per pair, which is what a converted
+            measurement requires.
 
     Returns:
         ``(tracks, measurements)`` costs. **Not** necessarily non-negative: ``ln|S|``
@@ -87,8 +104,13 @@ def association_cost(nis_values: np.ndarray, log_determinants: np.ndarray) -> np
     log_determinants = np.asarray(log_determinants, dtype=np.float64)
     if nis_values.ndim != 2:
         raise ValueError(f"nis_values must be 2-D, got shape {nis_values.shape}")
-    if log_determinants.ndim != 1:
-        raise ValueError(f"log_determinants must be 1-D, got shape {log_determinants.shape}")
+    if log_determinants.ndim not in (1, 2):
+        raise ValueError(f"log_determinants must be 1-D or 2-D, got shape {log_determinants.shape}")
+    if log_determinants.ndim == 2 and log_determinants.shape != nis_values.shape:
+        raise ValueError(
+            f"log_determinants has shape {log_determinants.shape}, expected "
+            f"{nis_values.shape} to match nis_values"
+        )
     if log_determinants.shape[0] != nis_values.shape[0]:
         raise ValueError(
             f"log_determinants has {log_determinants.shape[0]} entries for "
@@ -99,7 +121,9 @@ def association_cost(nis_values: np.ndarray, log_determinants: np.ndarray) -> np
     if not np.all(np.isfinite(log_determinants)):
         raise ValueError("log_determinants must be finite; a singular S is a bug")
 
-    return nis_values + log_determinants[:, np.newaxis]
+    if log_determinants.ndim == 1:
+        return nis_values + log_determinants[:, np.newaxis]
+    return nis_values + log_determinants
 
 
 def gate_threshold(probability: float = DEFAULT_GATE_PROBABILITY, dof: int = GATE_DOF) -> float:
