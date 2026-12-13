@@ -643,3 +643,140 @@ matrix size, every track that can be paired is.
 **Verification.** The solver is checked against brute force -- every permutation, for
 matrices small enough to enumerate exhaustively. A second library would establish only
 that two implementations agree; enumeration establishes that the answer is optimal.
+
+## ADR-016 — A miss is a scan that arrived, not a detection that did not
+
+**Status:** Accepted · V0.6
+
+**Context.** SYS-008 requires a track to be deleted after K consecutive *missed
+detections*. The phrase reads as though it needs no definition. It does, and the
+definition changes what the requirement can do.
+
+**What was measured before deciding.** `E_missed_detections` runs a radar at a 0.60
+detection probability with no false alarms. Its measurement stream holds **347 scans
+of exactly one measurement each**, with gaps of up to 1.0 s between consecutive
+timestamps. A scan in which the radar detected nothing is not an empty scan in the
+file. It is an *absent* scan. The simulator writes a record per detection, so a scan
+with no detections leaves no trace.
+
+**Options.**
+
+| Option | Assessment |
+|---|---|
+| **A miss is a scan that arrived and the track did not claim** | **Accepted** |
+| Synthesize empty scans at the sensor's declared update rate, so a non-detection is a counted miss | Rejected |
+
+**Decision.** A track is charged a miss only when a scan arrives that it receives
+nothing from. A gap in the stream charges nothing.
+
+**Reasoning.**
+
+*The rejected option makes the tracker invent its input.* Synthesizing scans at
+`update_rate_hz` couples the tracker to a figure declared in the run summary, and from
+V0.9 two sensors at different rates make "the cadence" ambiguous. Worse, it would
+change nothing about the estimate: ADR-010's continuous-time process noise was chosen
+precisely so that predicting across a whole gap is identical to predicting through it
+step by step. Only the miss counter would differ — the tracker would be manufacturing
+input in order to delete tracks it has no reason to delete.
+
+*A gap should not kill a track, and K firing there would be the defect.* During a gap
+no information arrives about anything. The track coasts, its covariance grows, and the
+next real detection re-associates. That is correct behaviour and `E_missed_detections`
+confirms it: the single track survives the whole run and scores 2.0115 m position RMSE,
+3.28× better than a raw measurement.
+
+*K still fires, wherever it is needed.* The rule bites whenever something else keeps
+scans arriving:
+
+- `F_false_alarms` — all 601 scans present, 1 to 14 measurements each. A track whose
+  target has gone is charged a miss every scan, and 2368 clutter-born tracks are
+  deleted this way or by the N-scan window.
+- `C_multi_target` — nine other targets keep the scans coming, so a track that loses
+  its own target is charged misses normally.
+
+The only case where a miss goes uncounted is a scan where *every* track missed and no
+clutter appeared — which is exactly the case where every track should coast equally.
+
+**Consequence.** `E_missed_detections` tests coasting, not deletion. The scenario
+file's own comment claimed it "exercises the track-deletion logic in V0.6"; that was
+written before any of this was measured and is corrected in the scenario.
+
+## ADR-017 — A fresh track outbids a mature one, and the gate cannot fix it
+
+**Status:** Accepted (defect recorded; fix deferred) · V0.6
+
+**Context.** V0.6 was expected to let the gate return to the textbook 0.99. V0.5 had
+opened it to 0.9999 only because every legitimate gate rejection became a permanent
+duplicate track, and confirmation and deletion remove that. The duplicates are indeed
+removed. The conclusion was still wrong.
+
+**What was measured.** Confirmed tracks held at the end of a run, by gate probability:
+
+| gate p | `C_multi_target` (10 targets) | `D_crossing` (2) | `F_false_alarms` (1) |
+|---|---|---|---|
+| 0.99 | **12** | 2 | 6 confirmed over the run |
+| 0.995 | 12 | 2 | 3 |
+| 0.999 | 11 | 2 | 2 |
+| **0.9999** | **10** | 2 | **3**, of which 1 holds the target for all 601 scans |
+
+Tightening the gate is worse on every scenario, monotonically. That is the opposite of
+what a gate is for.
+
+**Root cause.** A rejected measurement does not merely create a track that dies. It
+creates a **competitor**, and the competitor wins.
+
+A freshly initiated track carries the full `initial_velocity_sigma_mps` prior — 20 m/s
+on each component — so its innovation covariance `S` is large. The association cost is
+the NIS, `ν' S⁻¹ ν`, and a large `S` makes the NIS small *however wrong the prediction
+is*. ADR-015 chose NIS as the cost on the implicit assumption that tracks are
+comparable, which held while every track in a run was mature. V0.6 is the first version
+in which they are not.
+
+So the sequence is: a real detection falls outside a mature track's gate → it initiates
+a fresh track → on the following scans the fresh track's small NIS beats the mature
+track's → the mature track starves and is deleted after K misses → the target continues
+under a new identity. Read directly from `run.log` on `F_false_alarms` at p = 0.99:
+
+```
+t=  18.8  track  763  initiated tentative from measurement 959
+t=  19.2  track  763  confirmed on 3 detections in 5 scans
+t=  19.4  track    7  deleted after confirmation: 4 consecutive misses
+```
+
+Track 763 confirmed on three detections that all belonged to track 7.
+
+**Confirmed by experiment, not by argument.** Shrinking the initial velocity prior
+shrinks the fresh track's advantage and should shrink the effect. On `F_false_alarms`:
+20 m/s → 6 confirmations, 10 → 4, 5 → 3, 2 → 3. In the predicted direction and by
+roughly the predicted amount. (A 2 m/s prior is not a remedy — the targets move at
+about 9 m/s — only a probe.)
+
+**Decision.** Record the defect, keep the gate at 0.9999, and defer the fix.
+
+**The fix, designed but not built.** The assignment should minimise the negative
+log-likelihood of the association rather than the Mahalanobis distance. Dropping the
+constants, that is
+
+```
+cost = ν' S⁻¹ ν + ln|S|
+```
+
+The `ln|S|` term is exactly what is missing: it charges a track for the size of its own
+uncertainty, so a fresh track no longer buys a low cost by being uncertain. **Gating
+must stay on the NIS alone** — gating is a chi-squared test and `ln|S|` has no place in
+it — so `associate` needs the gating statistic and the cost as separate inputs, with
+the existing two-argument form delegating with `cost == nis`. The golden vectors are
+unaffected, since they freeze the mapping from a cost matrix to an assignment.
+
+**Why not now.** This is V0.5's association module, and changing it properly means a
+Python reference change, a C++ port, golden vectors regenerated in both directions
+(ADR-008), mutation testing, and a before-and-after measurement on every scenario. That
+is a version's worth of work, not an addendum to this one. V0.6's own objective —
+SYS-008 and SYS-009 — is met, and track continuity is SYS-012 at V0.8, so the defect is
+on the roadmap rather than ahead of it.
+
+**What it costs to defer.** The gate stays wider than it should be, so more clutter
+enters it than necessary. At 0.9999 that is affordable: `F_false_alarms` initiates 2371
+tracks, confirms 3, and the one scored track holds the target for 598 of 601 scans with
+no clutter in it at all. The cost is paid in track initiations the lifecycle then throws
+away, not in accuracy.

@@ -9,10 +9,11 @@ software-in-the-loop environments are actually built — the software under test
 program, the simulation environment is separate infrastructure. See
 [ADR-006](docs/design-decisions.md).
 
-> **Status: V0.5.** The simulator, radar model, and a linear Kalman filter work end to
-> end, tuned against a manoeuvring target, and now tracks several targets at once
-> with gated global nearest-neighbour association. Track management, the camera and
-> sensor fusion are not implemented. Every performance figure below was measured; nothing is projected.
+> **Status: V0.6.** The simulator, radar model, and a linear Kalman filter work end to
+> end, tuned against a manoeuvring target, track several targets at once with gated
+> global nearest-neighbour association, and now confirm and delete tracks — so a
+> cluttered scenario is trackable for the first time. The camera and sensor fusion are
+> not implemented. Every performance figure below was measured; nothing is projected.
 
 ## Scope
 
@@ -37,25 +38,55 @@ scenario YAML  →  simulator (Python)  →  measurements.jsonl  →  tracker (C
 | NEES estimation-consistency scoring, split by flight phase | 0.4 | Working |
 | Validation gating and global nearest-neighbour association | 0.5 | Working |
 | Multi-target tracking, 10 targets at 298 us per scan | 0.5 | Working |
-| Track confirmation, deletion, and structured logging | 0.6 | Not started |
+| Track confirmation, deletion, and structured logging | 0.6 | Working |
+| Scoring a cluttered run: clutter-aware baseline, gate-aware NIS | 0.6 | Working |
+| Track continuity and false-track count | 0.8 | Not started |
 | Bearing-only camera, EKF, sensor fusion | 0.9 | Not started |
 
 ## Measured results
 
-Four scenarios, `q = 0.5 m²/s³`, gate 0.9999, 5 s settling window, measured on
-DEV-1. Method and every intermediate number in
+All seven trackable scenarios, `q = 0.5 m²/s³`, gate 0.9999, lifecycle 3/5/4, 5 s
+settling window, measured on DEV-1. Method and every intermediate number in
 [`docs/test-results.md`](docs/test-results.md).
 
-| | `G_single_clean` | `H_manoeuvring` | `D_crossing` | `C_multi_target` |
-|---|---|---|---|---|
-| Targets | 1 | 1, manoeuvring | 2, crossing | **10** |
-| Tracks held | 1 | 1 | 2 | 10 |
-| Spurious tracks | 0 | 0 | 0 | 0 |
-| Position RMSE | **1.81 m** | **2.14 m** | **1.69 m** | **2.18 m** |
-| Velocity RMSE | 0.67 m/s | 1.71 m/s | 0.68 m/s | 0.72 m/s |
-| Improvement | 3.82× | 2.56× | 4.55× | 4.30× |
-| Mean NIS (expect 2.0) | 1.87 | 2.00 | 1.97 | 1.94 |
-| SYS-006 | Pass | Pass | Pass | Pass |
+| | `G_single_clean` | `H_manoeuvring` | `D_crossing` | `C_multi_target` | `B_single_noisy` | `E_missed_det.` | `F_false_alarms` |
+|---|---|---|---|---|---|---|---|
+| Targets | 1 | 1, manoeuvring | 2, crossing | **10** | 1 | 1 | 1 |
+| Difficulty | clean | turns | zero separation | ten at once | 5% missed, light clutter | **40% missed** | **80% clutter** |
+| Tracks initiated | 1 | 1 | 2 | 10 | 300 | 1 | **2371** |
+| Tracks confirmed | 1 | 1 | 2 | 10 | 1 | 1 | 3 |
+| Position RMSE | **1.81 m** | **2.14 m** | **1.69 m** | **2.18 m** | **1.68 m** | **2.01 m** | **1.57 m** |
+| Velocity RMSE | 0.67 m/s | 1.71 m/s | 0.68 m/s | 0.72 m/s | 0.64 m/s | 0.75 m/s | 0.62 m/s |
+| Improvement | 3.82× | 2.56× | 4.55× | 4.30× | 4.03× | 3.28× | 4.52× |
+| Mean NIS | 1.87 | 2.00 | 1.96 | 1.94 | 1.79 | 1.92 | 1.97 |
+| SYS-006 | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+
+The last three columns are new at V0.6: before track management, a tracker that
+initiated a track per unassociated measurement and deleted none could not process
+clutter at all. The first four reproduce V0.5 **to the last digit**, which is the
+regression check that matters.
+
+**The expected mean NIS is 1.9982, not 2.0.** A validation gate accepts a measurement
+only when its NIS falls below a threshold, so every NIS a gated tracker records comes
+from the truncated distribution — the large innovations were rejected by the very
+mechanism being measured. At the textbook gate of 0.99 a perfect filter reports
+1.9070. SYS-006 was being judged against 2.0 until V0.6; the correction is derived and
+verified three ways in [`docs/test-results.md`](docs/test-results.md).
+
+### 80% clutter, one track
+
+`F_false_alarms` gives the radar a detection probability of 1.00 and four false alarms
+per scan: 3060 measurements, of which **2459 correspond to no target at all**. The
+tracker initiated 2371 tracks and confirmed 3. Checked against the evaluation key:
+
+| track | span | measurements | of them real |
+|---|---|---|---|
+| 7 | 0.0 – 60.0 s | 598 | **598** |
+| 1275 | 32.3 – 33.1 s | 3 | 0 |
+| 2170 | 55.3 – 56.1 s | 4 | 3 |
+
+One track held the target for the whole run with no clutter in it, taking 598 of the
+601 real detections. One false track confirmed out of 2371 initiated.
 
 Improvement factors are **not comparable between scenarios** — the geometry differs,
 so the unfiltered baselines do too.
@@ -141,7 +172,7 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 
 | Path | Contents |
 |---|---|
-| `config/scenarios/` | Eight scenarios. `G_single_clean` evaluates V0.3, `H_manoeuvring` tunes V0.4, `C_multi_target` and `D_crossing` exercise V0.5 association |
+| `config/scenarios/` | Eight scenarios. `G_single_clean` evaluates V0.3, `H_manoeuvring` tunes V0.4, `C_multi_target` and `D_crossing` exercise V0.5 association, `F_false_alarms` and `E_missed_detections` exercise V0.6 track management |
 | `python/mstt/sim/` | World, targets, motion, scenario loading |
 | `python/mstt/sensors/` | Radar model and coordinate geometry |
 | `python/mstt/tracking/` | **Reference** Kalman filter — test equipment, not product ([ADR-009](docs/design-decisions.md)) |
