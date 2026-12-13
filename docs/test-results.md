@@ -29,6 +29,199 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
+## V0.6 — 2026-12-13
+
+**Branch:** `feature/track-management`
+**Platform:** DEV-1 unless stated
+**What is new:** track confirmation and deletion (SYS-008) and structured logging
+(SYS-009). The filter mathematics is unchanged from V0.3 and the association algorithm
+from V0.5; V0.6 decides which tracks are worth believing and when one has stopped
+being real.
+
+### Test suites
+
+| Suite | Count | Result |
+|---|---|---|
+| `pytest python/tests` | **546** | all pass |
+| `ctest --test-dir build` | **183** | all pass |
+| `ruff check` / `ruff format --check` | clean | |
+
+C++ grew by 52 (17 logging, 20 lifecycle, 15 lifecycle-in-the-tracker); Python by 19.
+
+### Requirement verification
+
+| ID | Method | Result |
+|---|---|---|
+| **SYS-008** | Test | **Pass** — see the lifecycle section below |
+| **SYS-009** | Inspection | **Pass** — four named fields, severity threshold, deterministic |
+| SYS-003 | Test | **Pass** — `tracks.jsonl` and `run.log` byte-identical across reruns on `F_false_alarms`, which initiates 2371 tracks |
+| SYS-005 | Analysis | **Pass** on all seven trackable scenarios |
+| SYS-006 | Analysis | **Pass** on all seven, against the *gated* expectation (below) |
+| SYS-010 | Demonstration | **Blocked** — the account is billing-locked; no CI job has run since 2026-09-15, and the engine has still never been compiled on Linux |
+| SYS-012 | Test | **Partial** — RMSE reported everywhere; continuity and false-track count still absent |
+| SYS-014 | Analysis | **Fail** — unchanged from V0.4 |
+
+### Every trackable scenario, scored
+
+Three of these have never had a number against them. `B_single_noisy`,
+`E_missed_detections` and `F_false_alarms` could not be tracked before V0.6, because a
+tracker that initiates a track per unassociated measurement and never deletes one
+cannot process clutter.
+
+| Scenario | initiated | confirmed | scored | position RMSE | velocity RMSE | improvement | mean NIS | expected | deviation | coverage |
+|---|---|---|---|---|---|---|---|---|---|---|
+| `B_single_noisy` | 300 | 1 | 1 | 1.6762 m | 0.6439 m/s | 4.03x | 1.7865 | 1.9982 | -2.54 s.e. | 97.95% |
+| `C_multi_target` | 10 | 10 | 10 | 2.1830 m | 0.7207 m/s | 4.30x | 1.9390 | 1.9982 | -2.24 s.e. | 100.00% |
+| `D_crossing` | 2 | 2 | 2 | 1.6927 m | 0.6750 m/s | 4.55x | 1.9628 | 1.9982 | -0.49 s.e. | 100.00% |
+| `E_missed_detections` | 1 | 1 | 1 | 2.0115 m | 0.7456 m/s | 3.28x | 1.9233 | 1.9982 | -0.70 s.e. | 100.00% |
+| `F_false_alarms` | 2371 | 3 | 1 | 1.5686 m | 0.6208 m/s | 4.52x | 1.9663 | 1.9982 | -0.39 s.e. | 99.50% |
+| `G_single_clean` | 1 | 1 | 1 | 1.8072 m | 0.6692 m/s | 3.82x | 1.8723 | 1.9982 | -1.51 s.e. | 100.00% |
+| `H_manoeuvring` | 1 | 1 | 1 | 2.1422 m | 1.7119 m/s | 2.56x | 2.0035 | 1.9982 | +0.06 s.e. | 100.00% |
+
+`C`, `D`, `G` and `H` reproduce V0.5 **to the last digit**, which is the regression
+check that matters: track management must not change a scenario that has no tracks to
+manage.
+
+Two figures in that table deserve reading carefully.
+
+`F_false_alarms` has the *best* position RMSE of any scenario, at 1.5686 m. That is
+not a surprise once stated: it runs scenario B's geometry at a detection probability of
+1.00, so the filter is fed a real detection in every one of 601 scans with no gaps at
+all. The clutter is dealt with by association and the lifecycle, and costs accuracy
+nothing. What it costs is 2371 track initiations to produce 3 confirmations.
+
+`H_manoeuvring` is the only scenario whose mean NIS sits *above* its expectation, at
++0.06 s.e. That is the V0.4 result restated: through a turn the innovations are larger
+than a constant-velocity model predicts. SYS-006 still passes; SYS-014 is what fails,
+and it fails for the same reason.
+
+### The baselines, and what the filter is worth
+
+| Scenario | real returns | false alarms skipped | baseline RMSE | filter RMSE | improvement |
+|---|---|---|---|---|---|
+| `G_single_clean` | 570 | 0 | 6.8999 m | 1.8072 m | 3.82x |
+| `B_single_noisy` | 572 | 303 | 6.7588 m | 1.6762 m | 4.03x |
+| `F_false_alarms` | 601 | 2459 | 7.0947 m | 1.5686 m | 4.52x |
+
+The false-alarm column is the difficulty of the scenario, and is reported rather than
+silently dropped: on `F`, **four measurements in five correspond to no target at all**.
+A baseline quoted without it would make F look as easy as G.
+
+### SYS-008 — the lifecycle, measured
+
+Defaults are M = 3 detections within N = 5 scans to confirm, and K = 4 consecutive
+misses to delete.
+
+| Scenario | initiated | confirmed | deleted | of those, never confirmed | held at the end |
+|---|---|---|---|---|---|
+| `G_single_clean` | 1 | 1 | 0 | 0 | 1 |
+| `E_missed_detections` | 1 | 1 | 0 | 0 | 1 |
+| `D_crossing` | 2 | 2 | 0 | 0 | 2 |
+| `C_multi_target` | 10 | 10 | 0 | 0 | 10 |
+| `B_single_noisy` | 300 | 1 | 299 | 299 | 1 |
+| `F_false_alarms` | 2371 | 3 | 2368 | 2366 | 3 |
+
+**`F_false_alarms` is the result.** 2371 tracks initiated from 3060 measurements, of
+which 2459 were clutter; 3 confirmed. Checked against `measurement_truth.csv`:
+
+| track | span | measurements | of them real |
+|---|---|---|---|
+| 7 | 0.0 – 60.0 s | 598 | **598** |
+| 1275 | 32.3 – 33.1 s | 3 | 0 |
+| 2170 | 55.3 – 56.1 s | 4 | 3 |
+
+One track holds the target for the entire run with **no clutter in it at all**, having
+taken 598 of the 601 real detections. One false track confirmed out of 2371 initiated.
+One brief duplicate.
+
+### SYS-009 — the log
+
+`run.log`, one JSON object per line, schema in
+[`conventions.md`](conventions.md) section 6.5. The four fields SYS-009 names, plus the
+message; `track_id` is absent rather than zero when a record concerns no track.
+
+The timestamp is **simulation time, never the wall clock**, because SYS-003 requires a
+run to reproduce byte for byte and a wall clock breaks that on the second run. Verified
+by rerunning `F_false_alarms` and comparing: both `tracks.jsonl` and `run.log` are
+byte-identical.
+
+It earned its place on its first real run. Diagnosing why the mean NIS had moved took
+one line of it:
+
+```
+t=  19.2  track  763  confirmed on 3 detections in 5 scans
+t=  19.4  track    7  deleted after confirmation: 4 consecutive misses
+```
+
+Three detections that all belonged to track 7. That observation is ADR-017.
+
+### SYS-006 is gate-dependent, and was being judged wrongly
+
+**A validation gate truncates the very distribution SYS-006 measures.** A measurement
+is accepted only when its NIS falls below `-2 ln(1 - p)`, so every NIS a gated tracker
+records is a sample from below that threshold: the large innovations are not merely
+absent from the average, they were *rejected by the mechanism being measured*. A
+perfectly consistent filter therefore does not report 2.0.
+
+| gate p | threshold | expected mean | expected variance |
+|---|---|---|---|
+| 0.99 | 9.2103 | **1.906966** | 3.134472 |
+| 0.999 | 13.8155 | 1.986171 | 3.808749 |
+| 0.9999 | 18.4207 | 1.998158 | 3.966061 |
+| ungated | — | 2.0 | 4.0 |
+
+Demonstrated on `G_single_clean` rather than asserted. The same filter reports a mean
+NIS of **1.8717 at p = 0.9999** and **1.7307 at p = 0.99**. Taking the 569 innovations
+from the wide-gate run and simply discarding the 7 that exceed the tight gate's
+threshold gives **1.7594**. Truncation accounts for almost the whole difference; the
+remaining 0.02 is the second-order effect of those rejections actually happening.
+
+The closed forms were verified three independent ways before being relied on — the
+by-parts algebra, a forty-million-sample Monte Carlo, and numerical quadrature of the
+truncated density — agreeing to five decimals. Quadrature checks the integration;
+sampling checks that the integrand is the distribution a gate actually produces.
+
+The variance is smaller too, so the standard error narrows and the nominal figure would
+*understate* how far a measured mean has strayed. The gate probability reaches the
+scoring tooling from `tracker_config.json`, written by the tracker beside its output,
+rather than from a flag the operator has to match by hand.
+
+### The gate sweep — a V0.6 expectation that was wrong
+
+V0.6 was expected to return the gate to the textbook 0.99, since V0.5 had only opened
+it to 0.9999 to stop gate rejections becoming permanent duplicate tracks. The
+duplicates are indeed cleared now: at 0.99, `G_single_clean` initiates 9 tracks,
+deletes 8 and ends with 1.
+
+**Tightening the gate is still worse, monotonically, on every multi-target scenario.**
+
+| gate p | `C_multi_target` held (10 targets) | `D_crossing` (2) | `F_false_alarms` confirmed over the run (1 target) |
+|---|---|---|---|
+| 0.99 | **12** | 2 | 6 |
+| 0.995 | 12 | 2 | 3 |
+| 0.999 | 11 | 2 | 2 |
+| **0.9999** | **10** | 2 | **3** |
+
+The cause is in the association cost, not the gate or the lifecycle: a rejected
+measurement initiates a fresh track whose large covariance gives it a small NIS
+whatever its prediction, so it outbids the mature track it was rejected from. Confirmed
+by shrinking the initial velocity prior, which shrinks the advantage — on
+`F_false_alarms`, 20 m/s gives 6 confirmations, 10 m/s gives 4, 5 m/s gives 3.
+
+Recorded as [ADR-017](design-decisions.md) with the designed fix; the gate stays at
+0.9999 and the fix is deferred to its own version.
+
+### Known issues carried into V0.7
+
+- **SYS-010 is Blocked.** No CI job has run since 2026-09-15; the account is
+  billing-locked. CON-002 is consequently unverified — the engine has never been
+  compiled or executed on Linux, and every figure above is from a macOS host.
+- **ADR-017's association defect is unfixed.** Track continuity is imperfect and
+  unmeasured.
+- **SYS-014 still fails** through manoeuvres; an IMM is the remedy.
+
+---
+
 ## V0.5 — 2026-12-12
 
 **Branch:** `feature/data-association`

@@ -101,10 +101,28 @@ Four stages: simulate in Python, track in C++, score in Python, plot in Python.
 ./build/apps/tracker --run data/runs/H_manoeuvring --q 0.5
 ```
 
-The tracker's flags: `--q` sets the process noise intensity, `--gate` the gating
-probability (default 0.9999; see the V0.5 notes in
-[`test-results.md`](test-results.md) for why it is not the textbook 0.99),
-`--out` the output path.
+The tracker's flags:
+
+| Flag | Default | What it does |
+|---|---|---|
+| `--q` | 0.5 | Process noise intensity, m^2/s^3 (ADR-010, ADR-014) |
+| `--gate` | 0.9999 | Gating probability. **Not the textbook 0.99** -- tightening it is measurably worse, for a reason that is in the association cost rather than the gate. See [ADR-017](design-decisions.md) |
+| `--confirm-hits` | 3 | M: detections needed to confirm a track, counting the one that initiated it |
+| `--confirm-window` | 5 | N: scans it has to reach M in |
+| `--delete-misses` | 4 | K: consecutive scans with no measurement before deletion |
+| `--out` | `<run>/tracks.jsonl` | Output path |
+| `--log` | `<run>/run.log` | Structured log path |
+| `--log-level` | `info` | One of `trace`, `debug`, `info`, `warning`, `error` |
+
+`--log-level debug` adds one record per scan, `trace` one per measurement. Either on a
+601-scan run writes a log larger than the measurement stream, which is why `info` is
+the default.
+
+The tracker also writes `tracker_config.json` beside its output. The scoring tooling
+reads the gate probability from it, because a gate truncates the NIS distribution
+SYS-006 measures and the expected mean depends on it. A `--gate` flag on the evaluator
+matched by hand would produce numbers either way, with nothing to say when they were
+computed against the wrong expectation.
 
 ```bash
 .venv/bin/python -m mstt.analysis.evaluate --run data/runs/H_manoeuvring
@@ -119,23 +137,33 @@ Substitute any scenario name for `H_manoeuvring`. The eight available are in
 
 | Scenario | What it is for |
 |---|---|
-| `A_single_cv` | One target, no noise. The simplest possible check |
-| `B_single_noisy` | One target with radar noise and clutter |
-| `C_multi_target` | Ten targets. No sensors yet — truth only |
-| `D_crossing` | Two targets whose paths cross. Waiting for V0.5 association |
-| `E_missed_detections` | Low detection probability |
-| `F_false_alarms` | Clutter-dominated |
+| `A_single_cv` | One target, no noise, **no sensor**. Truth only; nothing to track |
+| `B_single_noisy` | One target, 5% missed detections and light clutter |
+| `C_multi_target` | **V0.5 SYS-007 scenario.** Ten targets at once |
+| `D_crossing` | **V0.5 association scenario.** Two targets crossing at zero separation |
+| `E_missed_detections` | **V0.6 coasting scenario.** 40% of detections missing. See ADR-016 for why this tests coasting rather than deletion |
+| `F_false_alarms` | **V0.6 track-management scenario.** 80% clutter; 2371 tracks initiated to confirm 3 |
 | `G_single_clean` | **V0.3 evaluation scenario.** Constant velocity, no clutter |
 | `H_manoeuvring` | **V0.4 tuning scenario.** Two opposing 90 degree turns |
-| `C_multi_target` | **V0.5 SYS-007 scenario.** Ten targets, radar added at V0.5 |
-| `D_crossing` | **V0.5 association scenario.** Two targets crossing at zero separation |
 
-Four of the eight can be tracked end to end at V0.5: `G_single_clean`,
-`H_manoeuvring`, `C_multi_target` and `D_crossing`. The other four contain clutter.
-V0.5 initiates a track for every unassociated measurement and never deletes one, so a
-cluttered run grows the track list without bound -- the tracker refuses past a ceiling
-and the app exits non-zero with a warning rather than producing a plausible-looking
-answer. Track management is SYS-008 at V0.6.
+**Seven of the eight are trackable end to end at V0.6.** `A_single_cv` has no sensor,
+so there is nothing to track; use `plot_truth` on it.
+
+The three cluttered scenarios became trackable at V0.6. V0.5 initiated a track for
+every unassociated measurement and deleted none, so a cluttered run grew the track
+list without bound and the app refused past a ceiling rather than producing a
+plausible-looking answer. Confirmation and deletion is what changed that.
+
+The ceiling and the refusal both remain, with different wording: the tracker still
+stops at `max_tracks`, and the app still exits non-zero -- now when **no track ever
+confirmed**, which means every row of the output describes a candidate the tracker
+never believed.
+
+To run all seven and score them:
+
+```bash
+for s in B_single_noisy C_multi_target D_crossing E_missed_detections F_false_alarms G_single_clean H_manoeuvring; do .venv/bin/python -m mstt.sim.run --scenario "config/scenarios/$s.yaml" && ./build/apps/tracker --run "data/runs/$s" && .venv/bin/python -m mstt.analysis.evaluate --run "data/runs/$s"; done
+```
 
 ### Choosing a plot
 
@@ -172,7 +200,9 @@ And for a scenario the tracker cannot handle yet:
 | `measurements.jsonl` | simulator | **The tracker's only input** |
 | `measurement_truth.csv` | simulator | Evaluation key. The tracker never reads it |
 | `run_summary.json` | simulator | Sensors, positions, and when each target manoeuvred |
-| `tracks.jsonl` | tracker (C++) | State estimates and covariances |
+| `tracks.jsonl` | tracker (C++) | State estimates, covariances, and each track's lifecycle status |
+| `tracker_config.json` | tracker (C++) | How the run was tracked. Read by the evaluator |
+| `run.log` | tracker (C++) | Structured log: why each track was confirmed or deleted |
 | `metrics.json` | evaluator | RMSE, NIS, NEES |
 | `tracks.png` | `plot_tracks` | Trajectory, position error, NIS against time |
 | `run.png` | `plot_run` | Truth with measurements and clutter overlaid |

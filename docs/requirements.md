@@ -48,8 +48,8 @@ considered satisfied, regardless of whether the code appears to work.
 | **SYS-003** | The simulator shall produce bit-identical output for a given configuration and random seed, on a given platform. | Test | 0.1 | Met |
 | **SYS-004** | The radar model shall generate range and bearing measurements with configurable Gaussian noise, detection probability, and false-alarm rate. | Test | 0.2 | Met |
 | **SYS-005** | The tracker shall estimate target position and velocity together with an associated covariance matrix. | Test | 0.3 | Met |
-| **SYS-008** | The track manager shall confirm a track after M detections within N scans, and delete a track after K consecutive missed detections, where M, N, and K are configurable. | Test | 0.6 | Open |
-| **SYS-009** | The system shall emit structured log records containing timestamp, component, severity, and optional track identifier, filtered by a configurable severity threshold. | Inspection | 0.6 | Open |
+| **SYS-008** | The track manager shall confirm a track after M detections within N scans, and delete a track after K consecutive missed detections, where M, N, and K are configurable. | Test | 0.6 | Met |
+| **SYS-009** | The system shall emit structured log records containing timestamp, component, severity, and optional track identifier, filtered by a configurable severity threshold. | Inspection | 0.6 | Met |
 | **SYS-011** | The system shall fuse measurements from at least two sensor types having different measurement models into a common track state. | Test | 0.9 | Open |
 | **SYS-012** | The system shall report position RMSE, velocity RMSE, track continuity, and false-track count for each scenario run. | Test | 0.8 | Open |
 
@@ -129,7 +129,7 @@ reported as a result.
 | **SYS-006** | The tracker's filter shall pass a normalized innovation squared (NIS) consistency check, with at least 90% of samples falling inside the 95% chi-squared confidence bound. | Analysis | 0.3 | Met |
 | **SYS-014** | The tracker's estimation error shall be consistent with its reported covariance: the time-averaged normalized estimation error squared (NEES) shall fall inside the 95% interval about the state dimension, in every flight phase separately. | Analysis | 0.4 | **Open** |
 | **SYS-007** | The tracker shall complete one update cycle for 10 simultaneous targets within 10 ms on the reference platform. | Test | 0.5 | Met |
-| **SYS-010** | The build pipeline shall compile the project and execute all unit tests on Ubuntu for every push and pull request. | Demonstration | 0.1 | Met |
+| **SYS-010** | The build pipeline shall compile the project and execute all unit tests on Ubuntu for every push and pull request. | Demonstration | 0.1 | **Blocked** |
 
 ### Reference platform
 
@@ -151,10 +151,49 @@ empty cells are honest indications of unverified requirements, not oversights to
 | SYS-005 | `test_kalman.py` (42 tests)<br>`test_radar_model.py` (24 tests)<br>`test_kalman_golden_vectors.py` (8 tests)<br>`test_kalman_filter.cpp` (31 cases)<br>`test_radar_measurement_model.cpp` (16 cases)<br>`test_kalman_golden_vectors.cpp` (6 cases)<br>`test_metrics.py::test_evaluate_run_reads_everything_from_disk` | Pass |
 | SYS-006 | `test_kalman.py::test_nis_averages_two_when_the_filter_matches_the_truth_model`<br>`test_kalman.py::test_an_underestimated_process_noise_shows_up_as_an_inflated_nis`<br>`test_metrics.py::test_sys_006_passes_at_the_threshold_and_fails_below_it`<br>`mstt.analysis.evaluate` on `G_single_clean` | Pass — 94.55% inside, see [`test-results.md`](test-results.md) |
 | SYS-007 | `C_multi_target` end to end, 601 scans with 10 tracks held, timed around `process_scan` on DEV-1 | Pass — worst scan 298.6 us against a 10 ms budget, a 33x margin |
-| SYS-008 | — | — |
-| SYS-009 | — | — |
-| SYS-010 | `.github/workflows/ci.yml` | Pass — [run 34915031256](https://github.com/tomas-mhareb/multi-sensor-target-tracker/actions/runs/34915031256) |
+| SYS-008 | `test_track_lifecycle.cpp` (20 cases, incl. exhaustive over all 4095 hit/miss sequences to twelve scans)<br>`test_multi_target_tracker.cpp` lifecycle block (15 cases)<br>`F_false_alarms` end to end: 2371 initiated, 2368 deleted, 3 confirmed | Pass — see [`test-results.md`](test-results.md) |
+| SYS-009 | `test_logging.cpp` (17 cases)<br>`run.log` from every scenario, schema in [`conventions.md`](conventions.md) section 6.5 | Pass — four named fields, `--log-level` threshold, byte-identical across reruns |
+| SYS-010 | `.github/workflows/ci.yml` | **Blocked — not currently met.** See below. |
 | SYS-011 | — | — |
-| SYS-012 | `assign_tracks_to_targets` solves truth-to-track globally (V0.5); track continuity and false-track count still absent | Partial — the assignment exists, the two counting metrics need V0.6 track management |
+| SYS-012 | `assign_tracks_to_targets` solves truth-to-track globally (V0.5) and now admits unequal counts; `evaluate_run` reports confirmed, scored and unassigned track counts and scan coverage (V0.6) | Partial — position and velocity RMSE are reported for every scenario; **track continuity and false-track count are still not computed**, and the counts V0.6 adds are not substitutes for them (see below) |
 | SYS-013 | `test_manoeuvre.py` (33 tests)<br>`test_scenario.py` manoeuvre schema and scenario H (18 tests) | Pass |
 | SYS-014 | `test_metrics.py` estimation consistency (14 tests)<br>`test_kalman.py` NEES and chi-squared intervals (13 tests)<br>`mstt.analysis.evaluate --require-sys-014` | **Fail** — measured and recorded; see [`test-results.md`](test-results.md) |
+
+### Note on SYS-010 — the pipeline exists and does not run
+
+**SYS-010 was marked Met and that was wrong.** The workflow is correct and the last
+green run was on 2026-09-15; every run since has been abandoned by GitHub within two
+seconds with the annotation *"The job was not started because your account is locked
+due to a billing issue."* No runner is allocated, so nothing compiles and nothing is
+tested on Ubuntu.
+
+Recording it as Met because the file is present confuses *having a pipeline* with
+*the pipeline running*, which is exactly the distinction the requirement is about. It
+is marked **Blocked** instead: the obstacle is the account, not the code, and nothing
+in the repository can clear it.
+
+**The consequence is not cosmetic.** CON-002 requires the project to build and execute
+on Ubuntu Linux, and the C++ engine has still never been compiled or run there. Every
+figure in [`test-results.md`](test-results.md) was measured on DEV-1, a macOS host. The
+`-Werror` warning set is deliberately broad and has caught real defects four times, but
+a warning set is not a second platform.
+
+### Note on SYS-012 — what V0.6 adds, and what it is not
+
+V0.6 makes the two missing numbers *measurable* without computing either of them, and
+the distinction matters because the new counts look like answers and are not.
+
+`evaluate_run` now reports, per scenario: tracks initiated, tracks confirmed, tracks
+scored against a target, confirmed tracks the assignment had no target left for, and
+the fraction of the run's scans a scored track covers. On `F_false_alarms` that is
+2371 / 3 / 1 / 2 / 99.50%.
+
+**The two unassigned confirmed tracks are not a false-track count.** Checked against
+`measurement_truth.csv`, one of them consumed three clutter returns and is genuinely
+false; the other consumed four measurements of which three were the real target, and
+is a brief duplicate. Telling those apart needs the evaluation key, and distinguishing
+a duplicate from a handover needs the track's history. Both are SYS-012 at V0.8.
+
+Track continuity in particular is unmeasured and is known to be imperfect: see
+[ADR-017](design-decisions.md) for a root-caused defect in which a freshly initiated
+track outbids a mature one and takes its target under a new identity.
