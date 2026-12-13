@@ -218,6 +218,13 @@ false; the other consumed four measurements of which three were the real target,
 is a brief duplicate. Telling those apart needs the evaluation key, and distinguishing
 a duplicate from a handover needs the track's history. Both are SYS-012 at V0.8.
 
-Track continuity in particular is unmeasured and is known to be imperfect: see
-[ADR-017](design-decisions.md) for a root-caused defect in which a freshly initiated
-track outbids a mature one and takes its target under a new identity.
+Track continuity in particular is unmeasured and is known to be imperfect.
+[ADR-017](design-decisions.md) root-caused the main defect -- a freshly initiated track
+outbidding a mature one and taking its target under a new identity -- and
+[ADR-018](design-decisions.md) fixed it at V0.7: on `F_false_alarms` at gate 0.99 the
+target was held by three identities in turn and is now held by one for the whole run,
+and across forty synthetic clutter fields handovers fell from 13 to 1. **The one that
+remains is not an association defect**: a tentative track seeded on the target by a
+rejected detection can win the next detection on genuine geometry, because no cost
+prices how unlikely a one-scan-old track is to exist. These counts come from a unit
+test and from run logs; the continuity metric itself is still SYS-012 at V0.8.

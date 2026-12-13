@@ -436,3 +436,64 @@ TEST(Constructor, RejectsNegativeProcessNoise) {
         static_cast<void>(KalmanFilter(StateVector::Zero(), StateMatrix::Identity(), -1.0)),
         std::invalid_argument);
 }
+
+// ------------------------------------- innovation statistics (V0.7, ADR-018)
+
+TEST(InnovationStatistics, TheNisAgreesWithTheGatingQueryExactly) {
+    // innovation_statistic now delegates to innovation_statistics, so the two cannot
+    // drift apart; this pins that the delegation returns the same NIS rather than one
+    // computed from a different S.
+    const KalmanFilter kf = make_filter(9.0, 4.0);
+    const Eigen::Vector2d z(3.0, -2.0);
+    const Eigen::Matrix2d r = Eigen::Matrix2d::Identity() * 4.0;
+
+    const auto statistics = kf.innovation_statistics<2>(z, position_measurement_matrix(), r);
+
+    EXPECT_EQ(statistics.nis, kf.innovation_statistic<2>(z, position_measurement_matrix(), r));
+}
+
+TEST(InnovationStatistics, TheLogDeterminantIsThatOfHPHtPlusR) {
+    // With P_pos = 9 I and R = 4 I, S = 13 I, so |S| = 169 and ln|S| = ln 169.
+    // Independent of the measurement, which is why the textbook form is per-track --
+    // and why this engine's converted R, which varies with range, is not.
+    const KalmanFilter kf = make_filter(9.0, 4.0);
+    const Eigen::Matrix2d r = Eigen::Matrix2d::Identity() * 4.0;
+
+    const auto near = kf.innovation_statistics<2>(Eigen::Vector2d(0.0, 0.0),
+                                                  position_measurement_matrix(), r);
+    const auto far = kf.innovation_statistics<2>(Eigen::Vector2d(50.0, -50.0),
+                                                 position_measurement_matrix(), r);
+
+    EXPECT_NEAR(near.log_determinant, std::log(169.0), kTight);
+    EXPECT_NEAR(far.log_determinant, near.log_determinant, kTight)
+        << "ln|S| must not depend on z; only the NIS does";
+    EXPECT_NEAR(near.nis, 0.0, kTight);
+    EXPECT_NEAR(far.nis, (50.0 * 50.0 + 50.0 * 50.0) / 13.0, 1e-9);
+}
+
+TEST(InnovationStatistics, AWiderCovarianceCostsMoreAndLooksCloser) {
+    // The mechanism of ADR-017 in one filter pair. Widen P and the same innovation's
+    // NIS falls while ln|S| rises: the NIS rewards uncertainty, and ln|S| charges for
+    // it.
+    const Eigen::Vector2d z(10.0, 0.0);
+    const Eigen::Matrix2d r = Eigen::Matrix2d::Identity() * 4.0;
+    const auto tight = make_filter(1.0, 1.0)
+                           .innovation_statistics<2>(z, position_measurement_matrix(), r);
+    const auto wide = make_filter(400.0, 400.0)
+                          .innovation_statistics<2>(z, position_measurement_matrix(), r);
+
+    EXPECT_LT(wide.nis, tight.nis);
+    EXPECT_GT(wide.log_determinant, tight.log_determinant);
+}
+
+TEST(InnovationStatistics, ADegenerateCovarianceIsADefectNotAFloor) {
+    // S is positive-definite for any valid P and R; zero R and zero P make it singular.
+    // Throwing rather than clamping keeps a broken covariance from being silently
+    // priced as a merely cheap one.
+    const KalmanFilter kf = make_filter(0.0, 0.0);
+
+    EXPECT_THROW(static_cast<void>(kf.innovation_statistics<2>(
+                     Eigen::Vector2d(1.0, 1.0), position_measurement_matrix(),
+                     Eigen::Matrix2d::Zero())),
+                 std::domain_error);
+}

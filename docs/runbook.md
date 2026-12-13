@@ -106,7 +106,7 @@ The tracker's flags:
 | Flag | Default | What it does |
 |---|---|---|
 | `--q` | 0.5 | Process noise intensity, m^2/s^3 (ADR-010, ADR-014) |
-| `--gate` | 0.9999 | Gating probability. **Not the textbook 0.99** -- tightening it is measurably worse, for a reason that is in the association cost rather than the gate. See [ADR-017](design-decisions.md) |
+| `--gate` | 0.9999 | Gating probability. **Not the textbook 0.99.** Since V0.7 a tighter gate no longer loses targets to new identities ([ADR-018](design-decisions.md)) -- at 0.999 every scenario but `F_false_alarms` holds exactly the right number of tracks -- but it starts more tentative tracks and is not measurably better, so the default stays |
 | `--confirm-hits` | 3 | M: detections needed to confirm a track, counting the one that initiated it |
 | `--confirm-window` | 5 | N: scans it has to reach M in |
 | `--delete-misses` | 4 | K: consecutive scans with no measurement before deletion |

@@ -27,6 +27,49 @@ inline constexpr double kDefaultGateProbability = 0.99;
 /// Sentinel for a track or measurement that received no partner.
 inline constexpr int kUnassigned = -1;
 
+/// Negative log-likelihood cost of every track-measurement pairing (V0.7).
+///
+/// `cost(i, j) = nis(i, j) + ln|S_i|`
+///
+/// **Why the second term exists.** Minimising the NIS alone -- V0.5's choice, recorded
+/// in ADR-015 -- compares Mahalanobis distances measured with different rulers. A
+/// freshly initiated track carries the full velocity prior, so its `S` is wide and its
+/// NIS is small *however wrong its prediction*, and global nearest neighbour hands it
+/// the measurement. ADR-017 measured the consequence: the newcomer confirms on
+/// detections belonging to a mature track, which then starves and is deleted.
+///
+/// Under a Gaussian likelihood the quantity to minimise is
+/// `-ln p = (nis + ln|S|)/2 + ln 2pi`. The constant is identical for every pair, so it
+/// shifts every assignment's total equally and cannot change which is cheapest;
+/// dropping it and scaling by two gives the expression above. The `ln|S|` term charges
+/// a track for the area of its own uncertainty ellipse, which is exactly the advantage
+/// the NIS handed out free.
+///
+/// **Whether `ln|S|` is per-track or per-pair depends on the sensor model, and in this
+/// engine it is per-pair.** The textbook derivation takes `R` as a fixed sensor
+/// covariance, making `S = H P H' + R` a property of the track alone and `ln|S|`
+/// constant along each row. That is not this engine. ADR-004 feeds the filter
+/// *converted* radar measurements, whose covariance is the polar `R` sandwiched with
+/// the conversion Jacobian: `|R_xy| = r^2 sigma_r^2 sigma_theta^2`, a function of the
+/// measurement's own range. Measured over the shipped scenarios, `ln|R|` spans 0.478 on
+/// `G_single_clean`, 2.963 on `C_multi_target` and **19.447 on** `F_false_alarms`,
+/// where clutter is uniform in range across the radar's full reach -- against a gate of
+/// 18.421 at p = 0.9999. On the scenario ADR-017 was diagnosed on, the spread in
+/// `ln|R|` alone exceeds the whole gate, so collapsing it to one value per track would
+/// be a larger error than the one this function exists to fix.
+///
+/// @param nis_values `(tracks, measurements)` squared Mahalanobis distances.
+/// @param log_determinants `ln|S|`. A single column is one value per track, broadcast
+///        along the row, which is correct for a sensor whose `R` does not vary -- an
+///        `Eigen::VectorXd` converts to exactly that. Otherwise `(tracks,
+///        measurements)`, one value per pair, which a converted measurement requires.
+/// @return `(tracks, measurements)` costs. **Not** necessarily non-negative: `ln|S|` is
+///         negative whenever the uncertainty ellipse is under one squared unit of area,
+///         so nothing downstream may assume a sign.
+/// @throws std::invalid_argument if the shapes disagree or either input is not finite.
+[[nodiscard]] Eigen::MatrixXd association_cost(const Eigen::MatrixXd& nis_values,
+                                               const Eigen::MatrixXd& log_determinants);
+
 /// Squared Mahalanobis distance a measurement must fall under to be admissible.
 ///
 /// One-sided: a measurement agreeing with the prediction better than expected is not
@@ -55,13 +98,40 @@ struct GatedCosts {
 
 /// Turn a table of NIS values into a cost matrix plus an admissibility mask.
 ///
-/// The sentinel is scaled by the matrix's size, and the margin is load-bearing. Any
+/// The sentinel is derived from the matrix, and the margin is load-bearing. Any
 /// value above the gate looks sufficient -- swapping a sentinel for an admissible
 /// pair appears to reduce the total -- but that compares one position at a time where
 /// two assignments differ in several at once. The golden case "sentinel_pressure"
 /// records a matrix where a sentinel of gate + 1 makes the solver abandon a track
 /// holding an admissible measurement, because dropping it buys two cheaper pairs
 /// elsewhere.
+///
+/// **The margin, derived.** The solver fills every row, so every assignment selects
+/// exactly `k = min(rows, columns)` entries; one using `s` of them on sentinels costs
+/// at most `s * sentinel + (k - s) * c_max` and at least
+/// `s * sentinel + (k - s) * c_min`, where `c_max` and `c_min` bound the *admissible*
+/// costs. Requiring an assignment with `s` sentinels to beat every assignment with
+/// `s + 1`, for every `s`, reduces to `sentinel > k * (c_max - c_min) + c_min`, which
+/// `max(c_max, 0) + (k + 1) * span + 1` satisfies for any finite cost matrix.
+///
+/// V0.5 used `threshold * (k + 1) + 1`, taking the gate as an upper bound on admissible
+/// costs. Correct while cost and gating statistic were one quantity, and wrong the
+/// moment they are not: the threshold bounds the NIS and says nothing whatever about
+/// `nis + ln|S|`. Keeping `threshold` as a floor under `span` costs nothing -- the
+/// sentinel need only be large enough -- and makes the two agree exactly when the cost
+/// is the NIS, which is why V0.5's golden vectors still hold.
+///
+/// @param nis_values The gating statistic, and the only thing gated on. The gate is a
+///        chi-squared test, so adding anything to the statistic would invalidate the
+///        distribution the threshold came from.
+/// @param threshold Gate.
+/// @param cost_values The quantity to minimise, when it differs from the gating
+///        statistic. See association_cost.
+/// @throws std::invalid_argument if the shapes disagree or a cost is not finite.
+[[nodiscard]] GatedCosts gated_cost_matrix(const Eigen::MatrixXd& nis_values, double threshold,
+                                           const Eigen::MatrixXd& cost_values);
+
+/// Overload minimising the gating statistic itself, as V0.5 and V0.6 did.
 [[nodiscard]] GatedCosts gated_cost_matrix(const Eigen::MatrixXd& nis_values, double threshold);
 
 /// The outcome of associating measurements with tracks.
@@ -100,11 +170,16 @@ struct Assignment {
 /// @throws std::invalid_argument if any entry is not finite.
 [[nodiscard]] std::pair<std::vector<int>, double> solve_assignment(const Eigen::MatrixXd& cost);
 
-/// Gate, then globally assign.
+/// Gate on the NIS, then globally assign on the cost.
 ///
-/// Pairs whose cost exceeded the gate are dropped even though the solver placed them:
+/// Pairs whose NIS exceeded the gate are dropped even though the solver placed them:
 /// the solver must assign every row it can, and being the least-bad option is not
-/// evidence.
+/// evidence. `total_cost` sums the quantity minimised, so it is the cost and not the
+/// NIS when the two differ.
+[[nodiscard]] Assignment associate(const Eigen::MatrixXd& nis_values, double threshold,
+                                   const Eigen::MatrixXd& cost_values);
+
+/// Overload minimising the gating statistic itself, as V0.5 and V0.6 did.
 [[nodiscard]] Assignment associate(const Eigen::MatrixXd& nis_values, double threshold);
 
 /// Overload using the default gate.

@@ -703,7 +703,7 @@ written before any of this was measured and is corrected in the scenario.
 
 ## ADR-017 — A fresh track outbids a mature one, and the gate cannot fix it
 
-**Status:** Accepted (defect recorded; fix deferred) · V0.6
+**Status:** Resolved by [ADR-018](#adr-018--associate-on-the-negative-log-likelihood-per-pair) · V0.6 (fixed V0.7)
 
 **Context.** V0.6 was expected to let the gate return to the textbook 0.99. V0.5 had
 opened it to 0.9999 only because every legitimate gate rejection became a permanent
@@ -780,3 +780,134 @@ enters it than necessary. At 0.9999 that is affordable: `F_false_alarms` initiat
 tracks, confirms 3, and the one scored track holds the target for 598 of 601 scans with
 no clutter in it at all. The cost is paid in track initiations the lifecycle then throws
 away, not in accuracy.
+
+**Resolution (V0.7).** Fixed as designed in its essentials, and wrong in two details
+that only implementation found. ADR-018 records both.
+
+- *"The golden vectors are unaffected."* **Correct**, and verified rather than assumed:
+  regenerating the file after the change was md5-identical, and after the new
+  `log_determinants` column was added every one of the 20 pre-existing cases was
+  unchanged in every column it already had.
+- *The fix needs only a separate cost input.* **Incomplete.** The sentinel in
+  `gated_cost_matrix` used the gate threshold as an upper bound on admissible costs,
+  which holds for the NIS and for nothing else. It had to be rederived; left as it
+  was, a property test abandons pairable tracks on 5 of 12 random seeds.
+- *`ln|S|` "charges a track for the size of its own uncertainty."* **Wrong for this
+  engine.** That is the textbook reading, with a fixed sensor `R`. ADR-004's converted
+  radar measurement has `|R_xy| = r² σ_r² σ_θ²`, so `S` depends on the measurement as
+  well as on the track and `ln|S|` must be charged per pair.
+
+---
+
+## ADR-018 — Associate on the negative log-likelihood, per pair
+
+**Status:** Accepted · V0.7
+
+**Context.** ADR-017 root-caused a defect in V0.5's association cost. Minimising the NIS
+compares Mahalanobis distances measured with different rulers, and a freshly initiated
+track -- carrying the full 20 m/s velocity prior -- has a wide enough `S` to make any
+innovation look small. It outbid mature tracks for their own detections, and on
+`F_false_alarms` at gate 0.99 the one target was held by three identities in turn.
+
+**Decision.** Gate on the NIS alone; minimise
+
+```
+cost_ij = ν_ij' S_ij⁻¹ ν_ij + ln|S_ij|
+```
+
+That is twice the Gaussian negative log-likelihood with the constant `ln 2π` dropped. A
+constant shifts every assignment's total equally, so it cannot change which is
+cheapest, and nor can the scale. **Gating stays on the NIS** because the threshold is a
+chi-squared quantile, and a chi-squared test applies to a chi-squared statistic.
+
+**Why per pair.** `S_ij = H P_i H' + R_j`. With a fixed `R`, `ln|S|` would be a property
+of the track alone and constant along each row. This engine's `R` is the converted
+radar covariance, whose determinant grows with the square of the measurement's range.
+Measured over the shipped runs, the spread in `ln|R|` alone is:
+
+| Scenario | Range span | `ln\|R\|` spread |
+|---|---|---|
+| `G_single_clean` | 352.8–448.1 m | 0.478 |
+| `C_multi_target` | 200.1–880.5 m | 2.963 |
+| `F_false_alarms` | 0.1–999.8 m | **19.447** |
+
+The gate at p = 0.9999 is 18.421. On the scenario ADR-017 was diagnosed on, collapsing
+`ln|S|` to one value per track would be a larger error than the defect being fixed.
+`association_cost` accepts both forms -- per track for a fixed-`R` sensor, per pair
+otherwise -- and the tracker always passes the full matrix.
+
+**The sentinel had to be rederived.** Every assignment selects exactly `k = min(rows,
+columns)` entries, so requiring an assignment with `s` sentinels to beat every one with
+`s + 1` reduces to `sentinel > k (c_max − c_min) + c_min` over the admissible costs.
+`max(c_max, 0) + (k + 1) · max(c_max − c_min, threshold) + 1` satisfies it for any
+finite matrix, signed or not, and reduces to V0.5's `threshold · (k + 1) + 1` when
+nothing is admissible -- which is why the pre-V0.7 golden vectors still hold. Reverting
+to V0.5's formula makes the property test abandon pairable tracks on 5 of 12 seeds.
+
+**Measured, before and after.** V0.6's tracker was rebuilt from `develop` and both were
+scored by the same scorer on the same runs. Confirmed tracks over the run:
+
+| Gate | `C_multi_target` (10) | `D_crossing` (2) | `E_missed_detections` (1) | `F_false_alarms` (1) | `H_manoeuvring` (1) |
+|---|---|---|---|---|---|
+| 0.99 | 24 → **14** | 6 → **3** | 4 → **1** | 6 → **3** | 2 → **1** |
+| 0.995 | 17 → 13 | 3 → **2** | 2 → **1** | 2 → 2 | 2 → **1** |
+| 0.999 | 12 → **10** | 2 → 2 | 1 → 1 | 2 → 2 | 1 → 1 |
+| 0.9999 | 10 → 10 | 2 → 2 | 1 → 1 | 3 → 3 | 1 → 1 |
+
+Confirmed tracks held at the end of `C_multi_target` at 0.99, ADR-017's metric: 12 → 10.
+On `E_missed_detections` at 0.99, position RMSE after settling falls from 2.7152 m to
+2.0421 m -- detection gaps widen a mature track's covariance, which made the old
+outbidding worse there. **At 0.9999 all seven scenarios reproduce V0.6 to the last
+recorded digit**, so V0.6's published results stand as V0.7's.
+
+On `F_false_alarms` at 0.99, V0.6 held the target as track 7 for 0.2–19.0 s, track 763
+for 19.2–55.3 s and track 2264 to the end. V0.7 holds it as track 7 for all 60 s.
+
+**Locked in by a test across forty clutter fields.** A synthetic target in uniform
+clutter, 600 scans, seeds 1–40, at gate 0.99. A field counts as lost when no single
+identity holds the target for 55 of its 59.9 s: **13 of 40 without `ln|S|`, 1 of 40
+with it.** A single field could not discriminate, because whether a handover happens
+depends on where the clutter and the occasional large target error fall; the draws are
+made from `std::mt19937` directly because the standard distributions differ between
+libstdc++ and libc++, and the GCC runner would otherwise test a different field.
+
+**The gate stays at 0.9999.** The fix makes a tighter gate viable -- at 0.999 every
+scenario but `F_false_alarms` holds exactly the right number of tracks -- but not
+better. Against 0.9999, 0.999 gives identical confirmed counts and RMSE on five
+scenarios; on F it confirms one fewer false track but starts 24 more (2395 against
+2371); on C it starts 3 more and adds 0.0076 m of RMSE. A parameter change should be
+justified by a measured improvement, and this is not one.
+
+**What remains: track existence is not priced.** Seed 38 loses the target at 30.0 s
+under *both* costs, and the mechanism is measured. At 29.7 s the target's own detection
+lands at NIS 13.97 from the confirmed track, outside the gate, and initiates a tentative
+track sitting on the target. At 29.8 s the next detection is noisy toward it:
+
+| Track | NIS | `ln\|S\|` | Cost |
+|---|---|---|---|
+| Confirmed, ~297 detections | 3.88 | 5.65 | 9.53 |
+| Tentative, one scan old | 0.82 | 7.23 | **8.06** |
+
+After a single 0.1 s scan the newcomer's `ln|S|` penalty is 1.58, smaller than the NIS
+gap of 3.06, so it wins by either cost -- and by the likelihood it is not wrong. What
+neither cost represents is that a track one scan old is far less likely to exist than
+one confirmed on hundreds of detections. That is a track-existence term, as in
+integrated PDA or a track log-likelihood ratio, and it is the remedy for what is left.
+It is also what a tighter gate would expose more often, which is a second reason the
+gate stays where it is.
+
+**Alternatives rejected.**
+
+- *Shrink the initial velocity prior.* ADR-017 used this as a probe and it does reduce
+  the effect, but the targets move at about 9 m/s; a prior tight enough to remove the
+  advantage would make the filter wrong about every real new target.
+- *Withhold measurements from tentative tracks.* A real target's tentative track would
+  starve while its own detections initiated fresh tracks beside it, so it could never
+  confirm. Rejected at V0.6 for that reason, and still rejected.
+- *Per-track `ln|S|`.* The textbook form, wrong for converted measurements; above.
+
+**Consequences.** The association cost may be negative, and nothing downstream assumes
+a sign. The golden file gains a `log_determinants` column holding either one value per
+track or one per pair; readers fold by counting, and the two readings coincide wherever
+they are ambiguous. `KalmanFilter::innovation_statistics` returns the NIS and `ln|S|` of
+one `S`, so the gate and the cost cannot disagree about which `S` they mean.

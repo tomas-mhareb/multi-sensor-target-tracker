@@ -9,11 +9,12 @@ software-in-the-loop environments are actually built — the software under test
 program, the simulation environment is separate infrastructure. See
 [ADR-006](docs/design-decisions.md).
 
-> **Status: V0.6.** The simulator, radar model, and a linear Kalman filter work end to
+> **Status: V0.7.** The simulator, radar model, and a linear Kalman filter work end to
 > end, tuned against a manoeuvring target, track several targets at once with gated
-> global nearest-neighbour association, and now confirm and delete tracks — so a
-> cluttered scenario is trackable for the first time. The camera and sensor fusion are
-> not implemented. Every performance figure below was measured; nothing is projected.
+> global nearest-neighbour association, confirm and delete tracks, and — new at V0.7 —
+> no longer hand a target to a new identity when a fresh track outbids a mature one.
+> The camera and sensor fusion are not implemented. Every performance figure below was
+> measured; nothing is projected.
 
 ## Scope
 
@@ -40,6 +41,7 @@ scenario YAML  →  simulator (Python)  →  measurements.jsonl  →  tracker (C
 | Multi-target tracking, 10 targets at 298 us per scan | 0.5 | Working |
 | Track confirmation, deletion, and structured logging | 0.6 | Working |
 | Scoring a cluttered run: clutter-aware baseline, gate-aware NIS | 0.6 | Working |
+| Association cost priced by each pair's own uncertainty, `nis + ln\|S\|` | 0.7 | Working |
 | Track continuity and false-track count | 0.8 | Not started |
 | Bearing-only camera, EKF, sensor fusion | 0.9 | Not started |
 
@@ -63,8 +65,9 @@ settling window, measured on DEV-1. Method and every intermediate number in
 
 The last three columns are new at V0.6: before track management, a tracker that
 initiated a track per unassociated measurement and deleted none could not process
-clutter at all. The first four reproduce V0.5 **to the last digit**, which is the
-regression check that matters.
+clutter at all. **V0.7 reproduces every number in this table to the last digit** — on
+both macOS and Ubuntu — because its change only acts when a gate rejects a target's own
+detection, and at 0.9999 that almost never happens. What it changes is below.
 
 **The expected mean NIS is 1.9982, not 2.0.** A validation gate accepts a measurement
 only when its NIS falls below a threshold, so every NIS a gated tracker records comes
@@ -72,6 +75,35 @@ from the truncated distribution — the large innovations were rejected by the v
 mechanism being measured. At the textbook gate of 0.99 a perfect filter reports
 1.9070. SYS-006 was being judged against 2.0 until V0.6; the correction is derived and
 verified three ways in [`docs/test-results.md`](docs/test-results.md).
+
+### The target that changed identity
+
+V0.6 found that tightening the gate made tracking *worse* ([ADR-017](docs/design-decisions.md)).
+A detection rejected by a mature track started a new one, and the new track — still
+carrying a 20 m/s velocity prior — had an uncertainty so wide that any measurement
+looked close to it. Association minimised that normalised distance, so the newcomer
+won the mature track's own detections until the mature track was deleted.
+
+V0.7 adds the missing term: each pairing pays `ln|S|`, the log-area of its own
+uncertainty ellipse ([ADR-018](docs/design-decisions.md)). `F_false_alarms` at gate 0.99,
+same detections, before and after:
+
+| | Who held the target over the 60 s run |
+|---|---|
+| **V0.6** | track 7 for 0.2–19.0 s → track **763** for 19.2–55.3 s → track **2264** to the end |
+| **V0.7** | **track 7, for all 60 s** |
+
+Confirmed tracks over the run at gate 0.99, against the true target count: `C_multi_target`
+24 → **14** (10 targets), `D_crossing` 6 → **3** (2), `E_missed_detections` 4 → **1** (1),
+`F_false_alarms` 6 → **3** (1). Across forty synthetic clutter fields, handovers fell from
+13 to 1 — and the one left is a different, named defect, not this one.
+
+Two things the original design got wrong and implementation caught: the uncertainty
+term has to be charged **per pair**, not per track, because a converted radar
+measurement's noise grows with its range (on `F_false_alarms` the spread in `ln|R|`
+alone exceeds the whole gate); and the assignment solver's sentinel, derived from the
+gate since V0.5, had to be rederived once cost and gating statistic became different
+numbers.
 
 ### 80% clutter, one track
 
@@ -195,7 +227,7 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 
 ## Testing
 
-729 tests: 546 Python, 183 C++, passing on both macOS and Ubuntu. Timing figures in
+877 tests: 672 Python, 205 C++, passing on both macOS and Ubuntu. Timing figures in
 this README were measured on DEV-1 (macOS, Intel i7-8559U) and only there — the CI
 runner is shared and unpinned, so it is not a valid platform for timing claims.
 Platform definitions are in [`docs/test-results.md`](docs/test-results.md).
