@@ -127,6 +127,33 @@ Only `G_single_clean` and `H_manoeuvring` can be tracked end to end at V0.4. The
 others either have no sensors or contain clutter, and data association does not arrive
 until V0.5.
 
+### Choosing a plot
+
+There are three plotting tools, for three different stages. Only one of them works on
+a run that has been tracked, which is why the other two are easy to overlook.
+
+| Command | Shows | Use it when |
+|---|---|---|
+| `python -m mstt.viz.plot_truth --run <dir>` | Ground truth, one colour per target, sensors marked | The targets themselves are the subject. The only readable option for a many-target scenario such as `C_multi_target` |
+| `python -m mstt.viz.plot_run --run <dir>` | Truth with measurements and false alarms overlaid, plus a zoom inset | Checking the **sensor** model: how noisy the detections are, where the radar missed, how much clutter there is. Works on scenarios that cannot yet be tracked, such as `B`, `E` and `F` |
+| `python -m mstt.viz.plot_tracks --run <dir>` | Three panels: trajectory, position error against the filter's own 1σ, and NIS against time | Checking the **filter**. Requires `tracks.jsonl`, so only after the tracker has run |
+
+So for the two trackable scenarios:
+
+```bash
+.venv/bin/python -m mstt.viz.plot_tracks --run data/runs/H_manoeuvring
+```
+
+And for a scenario the tracker cannot handle yet:
+
+```bash
+.venv/bin/python -m mstt.sim.run --scenario config/scenarios/F_false_alarms.yaml && .venv/bin/python -m mstt.viz.plot_run --run data/runs/F_false_alarms
+```
+
+```bash
+.venv/bin/python -m mstt.sim.run --scenario config/scenarios/C_multi_target.yaml && .venv/bin/python -m mstt.viz.plot_truth --run data/runs/C_multi_target
+```
+
 ### What each run directory contains
 
 | File | Written by | Notes |
@@ -137,7 +164,9 @@ until V0.5.
 | `run_summary.json` | simulator | Sensors, positions, and when each target manoeuvred |
 | `tracks.jsonl` | tracker (C++) | State estimates and covariances |
 | `metrics.json` | evaluator | RMSE, NIS, NEES |
-| `tracks.png` | plotter | Trajectory, position error, NIS against time |
+| `tracks.png` | `plot_tracks` | Trajectory, position error, NIS against time |
+| `run.png` | `plot_run` | Truth with measurements and clutter overlaid |
+| `truth.png` | `plot_truth` | Ground truth alone, one colour per target |
 
 `data/` is git-ignored. Everything in it is reproducible from `config/`.
 

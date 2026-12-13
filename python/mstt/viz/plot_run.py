@@ -29,6 +29,9 @@ from mstt.io.measurement_jsonl import (  # noqa: E402
 )
 from mstt.sensors.geometry import polar_to_cartesian  # noqa: E402
 
+MAX_LABELLED_TARGETS = 4
+"""Above this many targets, the truth lines share one legend entry."""
+
 
 def load_truth(path: Path) -> dict[int, list[tuple[float, float]]]:
     tracks: dict[int, list[tuple[float, float]]] = defaultdict(list)
@@ -96,7 +99,8 @@ def plot_run(run_dir: Path, output: Path | None = None) -> Path:
         )
 
     truth_points: list[tuple[float, float]] = []
-    for target_id, points in sorted(load_truth(truth_path).items()):
+    truth_by_target = sorted(load_truth(truth_path).items())
+    for index, (target_id, points) in enumerate(truth_by_target):
         truth_points.extend(points)
         xs, ys = zip(*points, strict=True)
         ax.plot(
@@ -105,7 +109,17 @@ def plot_run(run_dir: Path, output: Path | None = None) -> Path:
             linewidth=2.0,
             color="#1f77b4",
             zorder=3,
-            label=f"ground truth (target {target_id})",
+            # Every truth line is the same colour deliberately, so that the eye
+            # picks out the measurement scatter rather than the targets. That makes
+            # a per-target legend entry useless past a handful of them: ten
+            # identical swatches reading "ground truth (target N)" is noise, not a
+            # key. Use mstt.viz.plot_truth when the targets themselves are the
+            # subject -- it colours them separately.
+            label=(
+                f"ground truth (target {target_id})"
+                if len(truth_by_target) <= MAX_LABELLED_TARGETS
+                else ("ground truth" if index == 0 else None)
+            ),
         )
         ax.plot(xs[0], ys[0], marker="o", markersize=7, color="#1f77b4", zorder=4)
 
@@ -116,8 +130,17 @@ def plot_run(run_dir: Path, output: Path | None = None) -> Path:
 
     ax.set_xlabel("x — East (m)")
     ax.set_ylabel("y — North (m)")
+    # A scenario with no sensors has a detection rate of 0.0, which is arithmetically
+    # correct and reads as a failure. Scenario C has ten targets and no radar at all,
+    # and "detection rate 0.0%" invites the reader to go looking for a bug that is
+    # not there.
     detected = summary.get("detection_rate")
-    subtitle = f"  ·  detection rate {detected:.1%}" if detected is not None else ""
+    if not sensor_positions:
+        subtitle = "  ·  no sensors, ground truth only"
+    elif detected is not None:
+        subtitle = f"  ·  detection rate {detected:.1%}"
+    else:
+        subtitle = ""
     ax.set_title(f"{summary.get('scenario_name', run_dir.name)}{subtitle}")
     # Equal aspect so the noise cloud's shape is honest: the radar's error region is
     # a wedge, wider across the line of sight than along it, and a stretched axis

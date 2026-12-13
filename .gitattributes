@@ -1,0 +1,35 @@
+# Line-ending policy.
+#
+# Normalize text to LF in the repository, and check it out however the platform
+# prefers. Without this, a clone on Windows can rewrite line endings and change the
+# bytes of files whose bytes are the thing being tested.
+
+* text=auto
+
+# Golden vectors are exempt, and this is the important line in the file.
+#
+# tests/data/golden/*.csv are written by Python's csv module, which emits CRLF as
+# RFC 4180 specifies. Both the Python and the C++ test suites read these files and
+# compare the numbers in them to 1e-12. If git normalized them to LF the bytes would
+# change under anyone who re-clones, and the C++ reader's CRLF handling -- which
+# exists because of a real defect found at V0.3, where std::getline left a stray
+# carriage return on the final column and a header lookup failed -- would silently
+# stop being exercised.
+#
+# Marking them -text means git stores and checks them out byte for byte on every
+# platform. A fixture whose bytes are the subject of the test is effectively binary,
+# whatever it looks like in an editor.
+
+*.csv -text
+
+# Binary, so git never attempts a line-ending or diff transformation.
+
+*.png binary
+*.jpg binary
+*.mp4 binary
+*.zip binary
+
+# Keep the language statistics on GitHub honest: generated fixtures and vendored
+# dependencies are not code this project wrote.
+
+tests/data/golden/* linguist-generated=true
