@@ -2,7 +2,7 @@ name: CI
 
 # Runs on every push to an integration branch and on every pull request.
 # The pipeline grows with the project: Python lint and unit tests from V0.1, a C++
-# build and ctest from V0.3, sanitizers and static analysis at V0.8.
+# build and ctest from V0.3, sanitizers and static analysis at V0.8.1.
 # See docs/design-decisions.md ADR-002 for why CI exists this early.
 
 on:
@@ -60,9 +60,87 @@ jobs:
           echo "measurements: $(wc -l < data/runs/B_single_noisy/measurements.jsonl)"
 
 
-  cpp:
-    name: C++ build and unit tests
+  static-analysis:
+    # clang-tidy over every C++ source in the repository (ADR-002, V0.8.1). The
+    # checks and the reason each excluded one is off are in .clang-tidy; any finding
+    # fails the job. Pinned to the exact version the configuration was tuned on, so
+    # a new LLVM release adding a check cannot turn this red on a commit that
+    # changed nothing.
+    name: C++ static analysis (clang-tidy)
     runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build
+
+      - name: Install clang-tidy 21.1.1
+        run: python3 -m pip install --user clang-tidy==21.1.1 && clang-tidy --version
+
+      - name: Cache fetched dependencies
+        uses: actions/cache@v5
+        with:
+          path: build/_deps
+          key: ${{ runner.os }}-cmake-deps-analysis-${{ hashFiles('cmake/Dependencies.cmake') }}
+
+      - name: Configure
+        # Configuring is enough: clang-tidy needs compile_commands.json and the
+        # fetched headers, not a build.
+        run: cmake -B build -G Ninja
+
+      - name: clang-tidy
+        # xargs exits non-zero if any file has a finding, and -P runs files in
+        # parallel. The same command works locally (docs/runbook.md).
+        run: |
+          git ls-files 'src/*.cpp' 'apps/*.cpp' 'tests/*.cpp' \
+            | xargs -P "$(nproc)" -n 1 clang-tidy -p build --quiet
+
+  docker:
+    # The image in docker/Dockerfile builds and passes everything CI passes: the C++
+    # and Python unit tests and all seven scenarios (ADR-007, V0.8.1). Without this
+    # job nothing would notice the image rotting, because the development machine
+    # has no Docker to build it on.
+    name: Docker image builds and passes
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v7
+
+      - name: Build the image
+        run: docker build -f docker/Dockerfile -t mstt:ci .
+
+      - name: Run everything inside it
+        run: docker run --rm mstt:ci
+
+  cpp:
+    # Two builds of the same code, run through the same tests and the same seven
+    # scenarios. The release build is the one the figures in the docs come from.
+    # The sanitizer build (ADR-002, V0.8.1) instruments every load and store, so an
+    # out-of-bounds read, a use-after-free, a leak, or signed overflow aborts the job
+    # instead of producing a plausible number. Leaks are only checked here: macOS's
+    # AddressSanitizer has no leak detector, so this job is the only place they can
+    # be found.
+    name: C++ build and unit tests (${{ matrix.variant }})
+    runs-on: ubuntu-latest
+    strategy:
+      # One variant failing says nothing about the other; report both.
+      fail-fast: false
+      matrix:
+        include:
+          - variant: release
+            cmake_args: ""
+          - variant: sanitizers
+            # Debug, so a report's stack trace names real lines rather than inlined
+            # fragments. Output is byte-identical to the release build on all seven
+            # scenarios (measured at V0.8.1), so the end-to-end checks still apply.
+            cmake_args: -DCMAKE_BUILD_TYPE=Debug -DMSTT_ENABLE_SANITIZERS=ON
+    env:
+      # Ignored by the release build, which links no sanitizer runtime.
+      ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1:strict_init_order=1
+      UBSAN_OPTIONS: print_stacktrace=1
 
     steps:
       - name: Check out repository
@@ -74,16 +152,18 @@ jobs:
       - name: Cache fetched dependencies
         # Eigen and GoogleTest are pinned by tag, so the cache only needs to change
         # when the declaration does. Keyed on that file's hash for exactly that reason.
+        # The variant is in the key because _deps also holds GoogleTest's compiled
+        # objects, and those differ between a Debug and a release build.
         uses: actions/cache@v5
         with:
           path: build/_deps
-          key: ${{ runner.os }}-cmake-deps-${{ hashFiles('cmake/Dependencies.cmake') }}
+          key: ${{ runner.os }}-cmake-deps-${{ matrix.variant }}-${{ hashFiles('cmake/Dependencies.cmake') }}
 
       - name: Configure
         # Warnings are errors in CI but not in a local developer build. A warning
         # should stop a change from merging without making it impossible to compile
         # while mid-way through writing something.
-        run: cmake -B build -G Ninja -DMSTT_WARNINGS_AS_ERRORS=ON
+        run: cmake -B build -G Ninja -DMSTT_WARNINGS_AS_ERRORS=ON ${{ matrix.cmake_args }}
 
       - name: Build
         run: cmake --build build
@@ -95,12 +175,8 @@ jobs:
         run: ./build/apps/tracker --version
 
       # The whole pipeline, on the platform CON-002 requires: simulate in Python,
-      # track in C++, score in Python. Each of the three steps above proves a part
-      # works in isolation; only this proves they agree about the file between them.
-      #
-      # The evaluation exits non-zero when SYS-006 fails, so a filter that becomes
-      # dishonest about its own uncertainty fails the build rather than quietly
-      # producing a worse number in a report nobody reads.
+      # track in C++, score in Python, for all seven scenarios. The script says what
+      # each scenario exercises; it is shared with the Docker image.
       - name: Set up Python for the simulator and the scorer
         uses: actions/setup-python@v7
         with:
@@ -110,29 +186,4 @@ jobs:
         run: python -m pip install --upgrade pip && python -m pip install -e ./python
 
       - name: End to end - simulate, track, score
-        # All seven trackable scenarios, because each exercises a different path:
-        # G is the constant-velocity case the filter's model matches, H adds turns it
-        # does not, D is two targets crossing at zero separation, C is ten targets at
-        # once (the SYS-007 case), B has missed detections and light clutter, E is 40
-        # percent missed detections, and F is 80 percent clutter -- the case that
-        # needs V0.6 track management to terminate at all. A schema mismatch between
-        # the Python writer and the C++ reader shows up here and in no unit test on
-        # either side.
-        #
-        # A_single_cv is excluded: it has no sensor, so there is nothing to track.
-        run: |
-          for scenario in G_single_clean H_manoeuvring D_crossing C_multi_target \
-                          B_single_noisy E_missed_detections F_false_alarms; do
-            python -m mstt.sim.run --scenario "config/scenarios/$scenario.yaml"
-            ./build/apps/tracker --run "data/runs/$scenario"
-            test -s "data/runs/$scenario/tracks.jsonl"
-            # V0.6 outputs, asserted rather than assumed: the lifecycle status column
-            # and the configuration the evaluator reads the gate from.
-            test -s "data/runs/$scenario/run.log"
-            test -s "data/runs/$scenario/tracker_config.json"
-            python -m mstt.analysis.evaluate --run "data/runs/$scenario"
-            # V0.8: SYS-012 requires continuity and false-track count for every
-            # scenario run, so their presence is asserted, not assumed.
-            python -c "import json, sys; c = json.load(open(sys.argv[1]))['continuity']; [c[k] for k in ('identity_switches', 'false_tracks', 'min_continuity')]" "data/runs/$scenario/metrics.json"
-            python -m mstt.viz.plot_tracks --run "data/runs/$scenario"
-          done
+        run: scripts/end_to_end.sh build

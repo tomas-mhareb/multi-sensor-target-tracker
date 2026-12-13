@@ -23,8 +23,6 @@
 
 namespace {
 
-using mstt::core::CartesianPoint;
-using mstt::io::Measurement;
 using mstt::io::MeasurementReader;
 using mstt::io::read_sensor_positions;
 using mstt::io::TrackRecord;
@@ -210,13 +208,13 @@ TEST(RunSummary, ReadsSensorPositions) {
 TEST(RunSummary, RejectsAMissingSensorPositionsField) {
     // Not defaulted to the origin: that would place every measurement in the wrong
     // part of the world and hide the missing field behind a plausible track.
-    const TempFile file("nopos.json", "{\"scenario_name\": \"X\"}");
+    const TempFile file("nopos.json", R"({"scenario_name": "X"})");
 
     EXPECT_THROW(static_cast<void>(read_sensor_positions(file.path())), std::runtime_error);
 }
 
 TEST(RunSummary, RejectsAMalformedPosition) {
-    const TempFile file("badpos.json", "{\"sensor_positions\": {\"radar_0\": [1.0]}}");
+    const TempFile file("badpos.json", R"({"sensor_positions": {"radar_0": [1.0]}})");
 
     EXPECT_THROW(static_cast<void>(read_sensor_positions(file.path())), std::runtime_error);
 }

@@ -29,6 +29,66 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
+## V0.8.1 — 2026-12-13
+
+**Branch:** `feature/v0.8.1-tooling`
+**Platform:** DEV-1 and the CI runner (ubuntu-26.04, GCC 15.2.0), as stated per row
+**What is new:** sanitizers, clang-tidy and a Docker image in CI
+([ADR-021](design-decisions.md)). No change to the tracker's behaviour.
+
+### Behaviour unchanged
+
+| Check | Platform | Result |
+|---|---|---|
+| Python unit tests | DEV-1 | 696 passed |
+| C++ unit tests | DEV-1 | 205 passed |
+| `tracks.jsonl` and `run.log` on `F_false_alarms` and `C_multi_target`, before and after the clang-tidy fixes | DEV-1 | Byte-identical |
+| `scripts/end_to_end.sh`, all seven scenarios | DEV-1 | Passed; SYS-006 PASS on all seven |
+
+### Sanitizers
+
+| Check | Platform | Result |
+|---|---|---|
+| 205 C++ unit tests, ASan + UBSan, Debug | DEV-1 (Apple Clang 17) | 205 passed, no reports |
+| Seven scenarios through the sanitized tracker | DEV-1 | No reports; output byte-identical to the release build on all seven |
+| Mean cycle time, sanitized Debug build against the release build | DEV-1 | 102× (B) to 506× (C) slower: G 476.9 µs against 3.57 µs, F 6990 µs against 34.6 µs, C 8666 µs against 17.1 µs. The ratio mixes `-O0` with instrumentation and is not a SYS-007 figure |
+| Planted heap overflow, read into a local | DEV-1 | Caught at the planted line |
+| Planted heap overflow, read through `EXPECT_EQ(p[i], 0)` | DEV-1 | **Not caught** -- the read happens inside GoogleTest, which is not instrumented |
+| Planted signed overflow | DEV-1 | Caught |
+| 205 unit tests and seven scenarios, ASan + UBSan + LeakSanitizer | CI, GCC 15.2.0 | 205 passed, no reports, SYS-006 PASS on all seven |
+| Planted leak, throwaway branch, since deleted | CI, GCC 15.2.0 | LeakSanitizer: 400 bytes in 1 allocation; that test failed, the other 205 passed |
+
+### Static analysis
+
+| Check | Platform | Result |
+|---|---|---|
+| Every check family, before the configuration | DEV-1, clang-tidy 21.1.1 | 703 distinct findings; none a defect in `src/` or `apps/` |
+| Same run without `-isysroot` | DEV-1 | Every file failed to parse; findings printed anyway, and wrong |
+| Configured checks, after the twenty fixes | DEV-1 | 0 findings |
+| Configured checks | CI, GCC 15.2.0's libstdc++ | 0 findings |
+| Planted floating-point loop counter | DEV-1 | 3 findings, non-zero exit |
+| Planted leak | CI | Caught by the static analyser as well as by LeakSanitizer |
+
+### Docker
+
+CI run 49179599739, commit `ea65f02`. The image is Ubuntu 26.04 with GCC 15.2.0 and
+Python 3.14 -- a Python version nothing had run on before -- with numpy 2.5.5 and
+matplotlib 3.11.2.
+
+| Check | Result |
+|---|---|
+| Image build: packages, Python install, dependency fetch, `-Werror` build | 2 min 17 s |
+| C++ unit tests in the container | 205 passed |
+| Python unit tests in the container | 696 passed |
+| `scripts/end_to_end.sh`, all seven scenarios | Passed; SYS-006 PASS on all seven |
+| Every scored line the evaluator printed for the seven scenarios -- RMSE, NIS, track counts, switches, false tracks -- against DEV-1's | **All 78 lines identical** |
+
+The last row is the cross-platform half of SYS-003 again, under more change than at
+V0.6: a different operating system, compiler, standard library, *and* Python and numpy
+version, and every printed figure agrees to its last digit.
+
+---
+
 ## V0.8 — 2026-12-13
 
 **Branch:** `feature/track-continuity`

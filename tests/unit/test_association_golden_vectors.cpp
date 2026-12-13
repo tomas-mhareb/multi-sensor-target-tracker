@@ -29,7 +29,6 @@ namespace {
 using Csv = mstt::test::CsvTable;
 using mstt::tracking::associate;
 using mstt::tracking::association_cost;
-using mstt::tracking::kUnassigned;
 
 constexpr double kCrossLanguageTolerance = 1e-12;
 
