@@ -523,7 +523,7 @@ def test_evaluate_run_reads_everything_from_disk(tmp_path):
             {**m, "values": {"range_m": m["meas_id"] * 1.0 + 2.0, "bearing_rad": 0.0}}
             for m in measurements
         ],
-        key=[(i, 1) for i in range(1, 101)],
+        key=[(i, 1) for i in range(0, 101)],
     )
 
     metrics = evaluate_run(run_dir, settling_s=1.0)
@@ -746,7 +746,7 @@ def test_evaluate_run_reports_nees_for_every_phase_of_a_manoeuvring_run(tmp_path
         for i in range(1, 101)
     ]
     run_dir = write_run(
-        tmp_path, truth_rows, records, measurements, [(i, 1) for i in range(1, 101)]
+        tmp_path, truth_rows, records, measurements, [(i, 1) for i in range(0, 101)]
     )
     (run_dir / "run_summary.json").write_text(
         json.dumps(
@@ -782,7 +782,7 @@ def test_evaluate_run_reports_only_the_whole_run_phase_for_a_straight_scenario(t
         for i in range(1, 101)
     ]
     run_dir = write_run(
-        tmp_path, truth_rows, records, measurements, [(i, 1) for i in range(1, 101)]
+        tmp_path, truth_rows, records, measurements, [(i, 1) for i in range(0, 101)]
     )
 
     metrics = evaluate_run(run_dir, settling_s=0.0)
@@ -815,3 +815,106 @@ def test_read_sensor_positions_for_plot_tolerates_a_missing_summary(tmp_path):
     run_dir.mkdir()
 
     assert read_sensor_positions_for_plot(run_dir) == {}
+
+
+# ------------------------------------------------- continuity in the run (V0.8)
+
+
+def _single_target_run(tmp_path, extra_records=(), extra_key=()):
+    """One target, one track following it throughout, from files on disk."""
+    truth_rows = [(round(i * 0.1, 6), 1, i * 1.0, 0.0, 10.0, 0.0) for i in range(101)]
+    measurements = [
+        {
+            "meas_id": i,
+            "t_s": round(i * 0.1, 6),
+            "sensor_id": "radar_0",
+            "sensor_type": "radar",
+            "frame": "polar",
+            "values": {"range_m": i * 1.0 + 2.0, "bearing_rad": 0.0},
+            "covariance": [[4.0, 0.0], [0.0, 0.0003]],
+        }
+        for i in range(1, 101)
+    ]
+    records = (
+        [track_record(0.0, [0.0, 0.0, 0.0, 0.0], kind="init", meas_id=0, status="tentative")]
+        + [
+            track_record(
+                round(i * 0.1, 6),
+                [i * 1.0 + 1.0, 0.0, 10.0, 0.0],
+                meas_id=i,
+                status="tentative" if i < 2 else "confirmed",
+            )
+            for i in range(1, 101)
+        ]
+        + list(extra_records)
+    )
+    return write_run(
+        tmp_path,
+        truth_rows,
+        records,
+        measurements=measurements,
+        key=[(i, 1) for i in range(0, 101)] + list(extra_key),
+    )
+
+
+def test_evaluate_run_reports_sys_012_continuity(tmp_path):
+    """The two figures SYS-012 was missing until V0.8, read from files as production
+    reads them. Two detections go to initiation, so 99 of 101 are covered."""
+    metrics = evaluate_run(_single_target_run(tmp_path), settling_s=1.0)
+
+    continuity = metrics.continuity
+    assert continuity.identity_switches == 0
+    assert continuity.false_tracks == 0
+    assert continuity.redundant_tracks == 0
+    assert continuity.min_coverage == pytest.approx(99 / 101)
+    assert continuity.min_continuity == pytest.approx(99 / 101)
+
+
+def test_evaluate_run_counts_a_confirmed_clutter_track_as_false(tmp_path):
+    """The distinction ``unassigned_confirmed_tracks`` cannot make: here the surplus
+    confirmed track was fed nothing but clutter."""
+    clutter_track = [
+        {
+            **track_record(round(5.0 + 0.1 * k, 6), [50.0, 50.0, 0.0, 0.0], meas_id=200 + k),
+            "track_id": 9,
+            "kind": "init" if k == 0 else "update",
+            "status": "tentative" if k < 2 else "confirmed",
+        }
+        for k in range(3)
+    ]
+    run_dir = _single_target_run(
+        tmp_path, extra_records=clutter_track, extra_key=[(200, -1), (201, -1), (202, -1)]
+    )
+
+    metrics = evaluate_run(run_dir, settling_s=1.0)
+
+    assert metrics.continuity.false_tracks == 1
+    assert metrics.unassigned_confirmed_tracks == 1
+
+
+def test_metrics_json_carries_the_continuity_headlines(tmp_path):
+    """asdict does not see properties, so the headline figures are written explicitly;
+    a reader of metrics.json should not have to recompute them from per-track rows."""
+    data = evaluate_run(_single_target_run(tmp_path), settling_s=1.0).as_dict()["continuity"]
+
+    for field in (
+        "identity_switches",
+        "false_tracks",
+        "redundant_tracks",
+        "min_continuity",
+        "mean_continuity",
+        "min_coverage",
+    ):
+        assert field in data, field
+    assert len(data["targets"]) == 1
+    assert len(data["tracks"]) == 1
+
+
+def test_the_report_prints_the_sys_012_block(tmp_path):
+    from mstt.analysis.evaluate import format_report
+
+    report = format_report(evaluate_run(_single_target_run(tmp_path), settling_s=1.0))
+
+    assert "continuity (SYS-012)" in report
+    assert "0 identity switches across 1 target" in report
+    assert "false tracks  : 0 of 1 confirmed" in report
