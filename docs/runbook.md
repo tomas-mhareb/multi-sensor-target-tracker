@@ -359,19 +359,25 @@ git show v<X.Y.Z>:CMakeLists.txt | grep VERSION && git show v<X.Y.Z>:python/pypr
 
 ### Current status
 
-**No CI job has run since 2026-09-15.** Two faults, in sequence:
+**Running and green since 2026-12-13.** Both jobs pass on `main` and `develop`:
+546 Python cases, then 183 C++ cases plus all seven trackable scenarios end to end,
+on ubuntu-26.04.
+
+Three faults preceded that, in sequence, and the third is the instructive one:
 
 1. **`startup_failure`** — the workflow never loaded. Cause: the repository was
    private on a free account, where Actions minutes are capped. **Resolved** by making
    the repository public.
-2. **Jobs created but never started** — both jobs are abandoned with no runner
-   assigned. GitHub's check-run annotation gives the reason:
+2. **Jobs created but never started** — abandoned with no runner assigned, annotated
+   *"The job was not started because your account is locked due to a billing issue."*
+   Account-level; nothing in the repository could clear it. **Resolved** on 2026-12-13.
+3. **The first build that reached a compiler failed.** GCC's `-Wdangling-reference`
+   rejected three lines of `test_association_golden_vectors.cpp` that Apple Clang
+   accepts, and `-Werror` made it fatal. **Resolved** by returning `CsvTable::text` by
+   value. Three months of macOS-only builds had hidden it; the first Ubuntu build found
+   it in 54 seconds.
 
-   > The job was not started because your account is locked due to a billing issue.
-
-   This is account-level. Nothing in this repository can clear it.
-
-### Clearing the billing lock
+### If the billing lock returns
 
 Not scriptable — it is a web-only flow:
 
@@ -381,6 +387,16 @@ Not scriptable — it is a web-only flow:
 
 Public repositories do not consume Actions minutes, so once the account is unlocked
 nothing further should be needed.
+
+### Reproducing a GCC-only failure
+
+There is no GCC and no Docker on DEV-1, and `g++` there is Apple Clang under another
+name — so a warning of this class cannot currently be reproduced locally, and the
+runner is the only GCC oracle available. Push the branch and read the job:
+
+```bash
+gh run list --limit 3 && gh run view <run-id> --log-failed | grep -E "error:"
+```
 
 ### Checking whether CI is working
 
@@ -432,7 +448,9 @@ its own uncertainty fails the build.
 | One target, one track, no data association | V0.5 |
 | SYS-014 fails during manoeuvres; no single `q` satisfies both flight phases | needs an IMM filter |
 | SYS-007 cycle time unmeasured; 0.47 us single-target is a floor, not a result | V0.5–V0.6 |
-| **The C++ engine has never been compiled or run on Linux** | first green CI run |
+| ~~The C++ engine has never been compiled or run on Linux~~ | **2026-12-13** — see section 6 |
 
-The last one is the consequence of the CI outage and is the reason CON-002, which
-requires Linux support, should be read as unverified rather than met.
+The Linux one is resolved: the account block cleared, the first Ubuntu build failed on
+a GCC-only warning, the fix landed, and run 49099974590 is green. **CON-002 is verified**
+and the Ubuntu results reproduce the DEV-1 figures to the last recorded digit on all
+seven trackable scenarios.
