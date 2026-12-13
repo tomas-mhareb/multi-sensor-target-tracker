@@ -78,28 +78,33 @@ struct MultiTargetTrackerConfig {
 
     /// Probability that a correct measurement falls inside its own track's gate.
     ///
-    /// **0.9999 rather than the textbook 0.99, and the reason has changed at every
-    /// version since it was set.** V0.5 widened the gate because every legitimate
-    /// rejection became a permanent duplicate track. V0.6's lifecycle cleared those, and
-    /// the gate stayed wide because a rejected measurement seeded a competitor that
-    /// stole the mature track's target (ADR-017). V0.7's association cost removes that
-    /// (ADR-018): at 0.999 every scenario now holds the right number of tracks.
+    /// **0.999 since V0.8, and the reason has changed at every version since V0.5.**
+    /// V0.5 opened the gate to 0.9999 because every legitimate rejection became a
+    /// permanent duplicate track. V0.6's lifecycle cleared those, and the gate stayed
+    /// wide because a rejected detection seeded a competitor that stole the mature
+    /// track's target (ADR-017). V0.7's association cost removed that (ADR-018), and
+    /// the gate still stayed, because on V0.7's metrics 0.999 was not a measured
+    /// improvement.
     ///
-    /// It stays at 0.9999 because a parameter change should be justified by a measured
-    /// improvement, and 0.999 is not one: identical confirmed counts and RMSE on five
-    /// scenarios; on F_false_alarms one fewer false confirmation but 24 more
-    /// initiations; on C_multi_target 3 more initiations and 0.0076 m more RMSE. What a
-    /// tighter gate still costs is initiation -- every rejected
-    /// target detection starts a tentative track sitting on the target, which can win
-    /// the next detection on genuine geometry because nothing in the cost prices how
-    /// unlikely a one-scan-old track is to exist. That is the problem to fix before
-    /// tightening, and ADR-018 records it.
+    /// V0.8's metrics say it is (ADR-020). Measured over forty clutter fields of
+    /// F_false_alarms, moving from 0.9999 to 0.999 cuts **false tracks from 21 to 12**
+    /// -- fewer on 8 fields and more on none -- because a narrower gate lets fewer
+    /// clutter returns confirm a tentative clutter track. It changes no identity switch
+    /// on any field. Its one cost is that a few more of a target's detections are
+    /// rejected and go to tentative tracks: coverage falls by 0.085 percentage points
+    /// on average, and on all forty fields that is the whole of the continuity loss.
+    ///
+    /// It is not tightened further. At 0.99 false tracks fall again, to 6, but
+    /// identity switches rise from 2 to 52 and the worst continuity on one field falls
+    /// to 0.4975: every rejected target detection starts a tentative track on the
+    /// target, and nothing in the cost prices how unlikely a one-scan-old track is to
+    /// exist (ADR-018). That is the defect to fix before going tighter.
     ///
     /// A further consequence worth knowing: the gate truncates the NIS distribution
     /// SYS-006 measures, so the expected mean NIS is not 2.0 but the truncated mean --
-    /// 1.9070 at p = 0.99, 1.9982 at p = 0.9999. The scoring tooling reads this value
-    /// from tracker_config.json for exactly that reason.
-    double gate_probability = 0.9999;
+    /// 1.9070 at p = 0.99, 1.9862 at p = 0.999, 1.9982 at p = 0.9999. The scoring
+    /// tooling reads this value from tracker_config.json for exactly that reason.
+    double gate_probability = 0.999;
 
     /// M, N and K. See TrackLifecycle.hpp.
     TrackLifecycleConfig lifecycle;

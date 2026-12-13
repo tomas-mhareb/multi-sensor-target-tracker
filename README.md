@@ -9,12 +9,13 @@ software-in-the-loop environments are actually built — the software under test
 program, the simulation environment is separate infrastructure. See
 [ADR-006](docs/design-decisions.md).
 
-> **Status: V0.7.** The simulator, radar model, and a linear Kalman filter work end to
+> **Status: V0.8.** The simulator, radar model, and a linear Kalman filter work end to
 > end, tuned against a manoeuvring target, track several targets at once with gated
-> global nearest-neighbour association, confirm and delete tracks, and — new at V0.7 —
-> no longer hand a target to a new identity when a fresh track outbids a mature one.
-> The camera and sensor fusion are not implemented. Every performance figure below was
-> measured; nothing is projected.
+> global nearest-neighbour association, confirm and delete tracks, and keep a target's
+> identity when a fresh track would once have outbid a mature one. New at V0.8: every
+> run reports **track continuity and false-track count**, and on that evidence the
+> gate was tightened. The camera and sensor fusion are not implemented. Every
+> performance figure below was measured; nothing is projected.
 
 ## Scope
 
@@ -42,12 +43,12 @@ scenario YAML  →  simulator (Python)  →  measurements.jsonl  →  tracker (C
 | Track confirmation, deletion, and structured logging | 0.6 | Working |
 | Scoring a cluttered run: clutter-aware baseline, gate-aware NIS | 0.6 | Working |
 | Association cost priced by each pair's own uncertainty, `nis + ln\|S\|` | 0.7 | Working |
-| Track continuity and false-track count | 0.8 | Not started |
+| Track continuity and false-track count, from measurement provenance | 0.8 | Working (simulation only) |
 | Bearing-only camera, EKF, sensor fusion | 0.9 | Not started |
 
 ## Measured results
 
-All seven trackable scenarios, `q = 0.5 m²/s³`, gate 0.9999, lifecycle 3/5/4, 5 s
+All seven trackable scenarios, `q = 0.5 m²/s³`, gate 0.999, lifecycle 3/5/4, 5 s
 settling window, measured on DEV-1. Method and every intermediate number in
 [`docs/test-results.md`](docs/test-results.md).
 
@@ -55,26 +56,32 @@ settling window, measured on DEV-1. Method and every intermediate number in
 |---|---|---|---|---|---|---|---|
 | Targets | 1 | 1, manoeuvring | 2, crossing | **10** | 1 | 1 | 1 |
 | Difficulty | clean | turns | zero separation | ten at once | 5% missed, light clutter | **40% missed** | **80% clutter** |
-| Tracks initiated | 1 | 1 | 2 | 10 | 300 | 1 | **2371** |
-| Tracks confirmed | 1 | 1 | 2 | 10 | 1 | 1 | 3 |
-| Position RMSE | **1.81 m** | **2.14 m** | **1.69 m** | **2.18 m** | **1.68 m** | **2.01 m** | **1.57 m** |
+| Tracks initiated | 1 | 1 | 2 | 13 | 301 | 1 | **2395** |
+| Tracks confirmed | 1 | 1 | 2 | 10 | 1 | 1 | 2 |
+| Position RMSE | **1.81 m** | **2.14 m** | **1.69 m** | **2.19 m** | **1.68 m** | **2.01 m** | **1.57 m** |
 | Velocity RMSE | 0.67 m/s | 1.71 m/s | 0.68 m/s | 0.72 m/s | 0.64 m/s | 0.75 m/s | 0.62 m/s |
-| Improvement | 3.82× | 2.56× | 4.55× | 4.30× | 4.03× | 3.28× | 4.52× |
-| Mean NIS | 1.87 | 2.00 | 1.96 | 1.94 | 1.79 | 1.92 | 1.97 |
+| Improvement | 3.82× | 2.56× | 4.55× | 4.29× | 4.03× | 3.28× | 4.52× |
+| Mean NIS | 1.87 | 2.00 | 1.96 | 1.93 | 1.79 | 1.92 | 1.95 |
 | SYS-006 | Pass | Pass | Pass | Pass | Pass | Pass | Pass |
+| Identity switches | 0 | 0 | **8** | 0 | 0 | 0 | 2 |
+| Worst continuity | 0.997 | 0.997 | 0.990 | 0.995 | 0.997 | 0.994 | 0.992 |
+| False tracks | 0 | 0 | 0 | 0 | 0 | 0 | **0** |
 
 The last three columns are new at V0.6: before track management, a tracker that
 initiated a track per unassociated measurement and deleted none could not process
-clutter at all. **V0.7 reproduces every number in this table to the last digit** — on
-both macOS and Ubuntu — because its change only acts when a gate rejects a target's own
-detection, and at 0.9999 that almost never happens. What it changes is below.
+clutter at all. The last three rows are new at V0.8 (SYS-012). Continuity tops out at
+0.997 rather than 1 because a track's first two detections arrive before it is
+confirmed, and that lag is charged to the tracker. `D_crossing`'s 8 switches are four
+single-detection exchanges at the crossing; each target ends on the identity it
+started with.
 
-**The expected mean NIS is 1.9982, not 2.0.** A validation gate accepts a measurement
+**The expected mean NIS is 1.9862, not 2.0.** A validation gate accepts a measurement
 only when its NIS falls below a threshold, so every NIS a gated tracker records comes
 from the truncated distribution — the large innovations were rejected by the very
 mechanism being measured. At the textbook gate of 0.99 a perfect filter reports
-1.9070. SYS-006 was being judged against 2.0 until V0.6; the correction is derived and
-verified three ways in [`docs/test-results.md`](docs/test-results.md).
+1.9070; at the shipped 0.999 it reports 1.9862. SYS-006 was being judged against 2.0
+until V0.6; the correction is derived and verified three ways in
+[`docs/test-results.md`](docs/test-results.md).
 
 ### The target that changed identity
 
@@ -98,6 +105,11 @@ Confirmed tracks over the run at gate 0.99, against the true target count: `C_mu
 `F_false_alarms` 6 → **3** (1). Across forty synthetic clutter fields, handovers fell from
 13 to 1 — and the one left is a different, named defect, not this one.
 
+Re-measured at V0.8 with SYS-012's own metrics, all seven scenarios at gate 0.99:
+**identity switches 112 → 26**, redundant tracks 27 → 7, and the worst-held target's
+continuity on `C_multi_target` **0.5458 → 0.9080** — under V0.6 one of its ten targets
+kept a single identity for barely half of its detections.
+
 Two things the original design got wrong and implementation caught: the uncertainty
 term has to be charged **per pair**, not per track, because a converted radar
 measurement's noise grows with its range (on `F_false_alarms` the spread in `ln|R|`
@@ -105,20 +117,38 @@ alone exceeds the whole gate); and the assignment solver's sentinel, derived fro
 gate since V0.5, had to be rederived once cost and gating statistic became different
 numbers.
 
-### 80% clutter, one track
+### 80% clutter, no false track
 
 `F_false_alarms` gives the radar a detection probability of 1.00 and four false alarms
 per scan: 3060 measurements, of which **2459 correspond to no target at all**. The
-tracker initiated 2371 tracks and confirmed 3. Checked against the evaluation key:
+tracker initiated 2395 tracks and confirmed 2. Checked against the evaluation key:
 
-| track | span | measurements | of them real |
-|---|---|---|---|
-| 7 | 0.0 – 60.0 s | 598 | **598** |
-| 1275 | 32.3 – 33.1 s | 3 | 0 |
-| 2170 | 55.3 – 56.1 s | 4 | 3 |
+| track | span | measurements | of them real | SYS-012 |
+|---|---|---|---|---|
+| 7 | 0.0 – 60.0 s | 598 | **598** | primary |
+| 2192 | 55.3 – 55.7 s | 4 | 3 | redundant |
 
 One track held the target for the whole run with no clutter in it, taking 598 of the
-601 real detections. One false track confirmed out of 2371 initiated.
+601 real detections. **No confirmed track was false.**
+
+### Why the gate is 0.999
+
+Until V0.8 this run confirmed one false track, three clutter returns in a row, at the
+gate of 0.9999. One false track on one scenario is not evidence of anything, so F was
+re-simulated with forty seeds and tracked at four gates
+([ADR-020](docs/design-decisions.md)):
+
+| Gate | False tracks, 40 fields | Identity switches | Worst continuity, min |
+|---|---|---|---|
+| 0.99 | 6 | 52 | 0.4975 |
+| **0.999** | **12** | **2** | **0.9900** |
+| 0.9999 | 21 | 2 | 0.9917 |
+
+Seed by seed, 0.999 had fewer false tracks than 0.9999 on 8 fields and more on none,
+and never cost an identity: its only cost is a few detections rejected into tentative
+tracks, 0.085 percentage points of coverage on average. 0.99 cuts false tracks further
+but multiplies identity switches by 26 — that is the unpriced track-existence defect,
+and it is the reason the gate stops here.
 
 Improvement factors are **not comparable between scenarios** — the geometry differs,
 so the unfiltered baselines do too.
@@ -133,11 +163,16 @@ ten-target case there is.
 ### The crossing
 
 `D_crossing`'s two targets pass at **exactly 0.00 m** separation. **Both tracks hold
-their original target before and after.** Identity flickers only inside the 0.4 s
-window where the targets are closer together than the sensor's own 7.2 m cross-range
-error — the information needed to tell them apart is not in the measurements there.
-Velocity is what recovers it: the two predictions diverge after the crossing and the
-global solver pairs correctly again.
+their original target before and after.** Around the crossing the measurements cannot
+tell the targets apart, and the tracker exchanges them four times, each for a single
+detection, between 19.2 s and 20.6 s at separations of 1.4 to 11.3 m. Velocity is what
+recovers it: the two predictions diverge after the crossing and the global solver
+pairs correctly again.
+
+That description is V0.8's. V0.5 measured the flicker by distance and reported a 0.4 s
+window under 7.2 m — but distance cannot resolve a zero-separation crossing, which is
+the case it was used on. SYS-012 reads it from which measurement each track actually
+consumed ([ADR-019](docs/design-decisions.md)).
 
 ### The V0.4 finding: SYS-006 passes and the covariance is still wrong
 
@@ -208,7 +243,7 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 | `python/mstt/sim/` | World, targets, motion, scenario loading |
 | `python/mstt/sensors/` | Radar model and coordinate geometry |
 | `python/mstt/tracking/` | **Reference** Kalman filter — test equipment, not product ([ADR-009](docs/design-decisions.md)) |
-| `python/mstt/analysis/` | RMSE and NIS metrics, `metrics.json` |
+| `python/mstt/analysis/` | RMSE, NIS, NEES, continuity and false-track metrics, `metrics.json` |
 | `python/mstt/viz/` | Diagnostic plots |
 | `include/`, `src/`, `apps/` | The C++17 tracking engine |
 | `tests/` | C++ unit tests and the cross-language golden vectors |
@@ -227,7 +262,7 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 
 ## Testing
 
-877 tests: 672 Python, 205 C++, passing on both macOS and Ubuntu. Timing figures in
+901 tests: 696 Python, 205 C++, passing on both macOS and Ubuntu. Timing figures in
 this README were measured on DEV-1 (macOS, Intel i7-8559U) and only there — the CI
 runner is shared and unpinned, so it is not a valid platform for timing claims.
 Platform definitions are in [`docs/test-results.md`](docs/test-results.md).
@@ -238,8 +273,8 @@ Platform definitions are in [`docs/test-results.md`](docs/test-results.md).
 > Clang accepts, and `-Werror` made it fatal. Fixed in
 > [#19](https://github.com/tomas-mhareb/multi-sensor-target-tracker/pull/19).
 >
-> **Ubuntu now reproduces the macOS results exactly.** All seven trackable scenarios
-> agree digit for digit on position RMSE, velocity RMSE, mean NIS and every track
+> **Ubuntu reproduces the macOS results exactly.** On that first green run, with V0.6's
+> tracker and the gate of the time, all seven trackable scenarios agreed digit for digit on position RMSE, velocity RMSE, mean NIS and every track
 > count — `G_single_clean` 1.8072 m and NIS 1.8723 on both, `F_false_alarms` 2371
 > tracks initiated and 3 confirmed on both. That is the cross-platform half of SYS-003
 > that had never been tested.

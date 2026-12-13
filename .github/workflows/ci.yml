@@ -131,5 +131,8 @@ jobs:
             test -s "data/runs/$scenario/run.log"
             test -s "data/runs/$scenario/tracker_config.json"
             python -m mstt.analysis.evaluate --run "data/runs/$scenario"
+            # V0.8: SYS-012 requires continuity and false-track count for every
+            # scenario run, so their presence is asserted, not assumed.
+            python -c "import json, sys; c = json.load(open(sys.argv[1]))['continuity']; [c[k] for k in ('identity_switches', 'false_tracks', 'min_continuity')]" "data/runs/$scenario/metrics.json"
             python -m mstt.viz.plot_tracks --run "data/runs/$scenario"
           done

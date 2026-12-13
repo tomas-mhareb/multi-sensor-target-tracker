@@ -722,9 +722,10 @@ TEST(MultiTargetTracker, OneTargetInClutterKeepsItsIdentityAcrossFortyClutterFie
     // both sides: removing ln|S| produces thirteen, and a change elsewhere that flips
     // one or two borderline fields should not be mistaken for this defect returning.
     //
-    // The gate is 0.99 deliberately. At the shipped 0.9999 almost nothing is rejected,
-    // so a competitor is almost never created, and the defect barely shows -- which is
-    // precisely why V0.5 had to widen the gate in the first place.
+    // The gate is 0.99 deliberately. At the shipped 0.999, and at the 0.9999 used before
+    // V0.8, a target's own detection is rejected so rarely that a competitor is seldom
+    // created and the defect barely shows -- which is precisely why V0.5 had to widen
+    // the gate in the first place.
     constexpr double kHeldThreshold_s = 55.0;
     constexpr int kAllowedLosses = 3;
 

@@ -29,6 +29,157 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
+## V0.8 — 2026-12-13
+
+**Branch:** `feature/track-continuity`
+**Platform:** DEV-1 unless stated
+**What is new:** SYS-012's track continuity and false-track count, measured from
+measurement provenance ([ADR-019](design-decisions.md)); and the default gate tightened
+from 0.9999 to 0.999 on that evidence ([ADR-020](design-decisions.md)). No change to
+the filter, the association cost or the lifecycle.
+
+### Test suites
+
+| Suite | Count | Result |
+|---|---|---|
+| `pytest python/tests` | **696** | all pass |
+| `ctest --test-dir build` | **205** | all pass |
+| `ruff check` / `ruff format --check` | clean | |
+
+Python grew by 24: 20 for the continuity metrics and the key reader, 4 for continuity
+in `evaluate_run`, `metrics.json` and the report. The C++ count is unchanged; only a
+default and its comments moved.
+
+### Requirement verification
+
+| ID | Method | Result |
+|---|---|---|
+| **SYS-012** | Test | **Met** — continuity and false-track count reported for every run, alongside the RMSE it already had; asserted for all seven scenarios in CI |
+| SYS-003 | Test | **Pass** — `tracks.jsonl` and `run.log` byte-identical across reruns of `F_false_alarms` and `C_multi_target` at the new gate |
+| SYS-005 | Analysis | **Pass** on all seven |
+| SYS-006 | Analysis | **Pass** on all seven, against the new truncated expectation of 1.9862 |
+| SYS-007 | Test | **Pass** — worst scan 180.21 µs over fifteen runs, a 55× margin; the gate has no measurable effect on cycle time |
+| SYS-014 | Analysis | **Fail** — unchanged from V0.4 |
+
+### Every trackable scenario, at the shipped gate
+
+Gate 0.999, `q = 0.5`, lifecycle 3/5/4, 5 s settling.
+
+| | `G` | `H` | `D` | `C` | `B` | `E` | `F` |
+|---|---|---|---|---|---|---|---|
+| Targets | 1 | 1 | 2 | 10 | 1 | 1 | 1 |
+| Tracks initiated | 1 | 1 | 2 | 13 | 301 | 1 | 2395 |
+| Tracks confirmed | 1 | 1 | 2 | 10 | 1 | 1 | 2 |
+| Position RMSE | 1.8072 m | 2.1422 m | 1.6927 m | 2.1906 m | 1.6762 m | 2.0115 m | 1.5686 m |
+| Velocity RMSE | 0.6692 m/s | 1.7119 m/s | 0.6750 m/s | 0.7230 m/s | 0.6439 m/s | 0.7456 m/s | 0.6208 m/s |
+| Mean NIS | 1.8723 | 2.0035 | 1.9628 | 1.9326 | 1.7865 | 1.9233 | 1.9458 |
+| vs 1.9862 | −1.39 s.e. | +0.21 | −0.33 | −2.07 | −2.44 | −0.60 | −0.51 |
+| **Identity switches** | 0 | 0 | **8** | 0 | 0 | 0 | 2 |
+| **Worst continuity** | 0.9965 | 0.9965 | 0.9896 | 0.9948 | 0.9965 | 0.9942 | 0.9917 |
+| **False tracks** | 0 | 0 | 0 | 0 | 0 | 0 | **0** |
+| **Redundant tracks** | 0 | 0 | 0 | 0 | 0 | 0 | 1 |
+
+Against V0.7: `G`, `H`, `D`, `B` and `E` keep identical RMSE and mean NIS; only their
+deviation from expectation moves, because the expectation moved with the gate. `C`
+pays the measured cost of the tighter gate, 13 initiations against 10 and 2.1906 m
+against 2.1830 m. `F` confirms 2 tracks instead of 3, and the one it lost was false.
+
+Continuity tops out at 0.9965 rather than 1 because a track's first two detections are
+taken before it is confirmed (M = 3), and initiation lag is charged to the tracker.
+
+### What the new metrics say about V0.7
+
+ADR-018 was argued from ad hoc counts, because SYS-012's metrics did not yet exist.
+Re-measured with them: v0.6.0's tracker rebuilt from its tag, both trackers run on the
+same measurement files at gate 0.99.
+
+| Scenario | Switches V0.6 → V0.7 | Worst continuity | Redundant tracks |
+|---|---|---|---|
+| `G_single_clean` | 0 → 0 | 0.9702 → 0.9772 | 0 → 0 |
+| `H_manoeuvring` | 4 → **0** | 0.9632 → 0.9754 | 1 → 0 |
+| `D_crossing` | 27 → **5** | 0.9171 → 0.9611 | 4 → 1 |
+| `C_multi_target` | 57 → **17** | **0.5458 → 0.9080** | 14 → 4 |
+| `B_single_noisy` | 0 → 0 | 0.9895 → 0.9930 | 0 → 0 |
+| `E_missed_detections` | 11 → **0** | 0.7176 → 0.9856 | 3 → 0 |
+| `F_false_alarms` | 13 → **4** | **0.5890 → 0.9734** | 5 → 2 |
+| **Total** | **112 → 26** | | **27 → 7** |
+
+Under V0.6 at this gate, one of `C_multi_target`'s targets was held by a single
+identity for barely half of its detections. No false track appears at 0.99 under
+either version.
+
+### `D_crossing`, corrected
+
+Eight switches with two confirmed tracks and none redundant. Every one is a
+single-detection exchange:
+
+| t | Target | Track | Separation |
+|---|---|---|---|
+| 19.2 s | 2 | 1 → 2 | 11.31 m |
+| 19.3 s | 2 | 2 → 1 | 9.90 m |
+| 20.1 s | 1 and 2 | exchanged | 1.41 m |
+| 20.2 s | 1 and 2 | exchanged back | 2.83 m |
+| 20.5 s | 1 | 2 → 1 | 7.07 m |
+| 20.6 s | 1 | 1 → 2 | 8.49 m |
+
+Each target ends on the identity it started with, so continuity is 0.9896. **V0.5
+reported this as a flicker "only inside the 0.4 s window" under 7.2 m**, measured by
+distance, which cannot resolve a zero-separation crossing. It is a 1.4 s window, at up
+to 11.3 m. Not a V0.7 regression: v0.6.0's tracker writes a byte-identical
+`tracks.jsonl` for this scenario.
+
+### The gate: forty clutter fields
+
+`F_false_alarms` regenerated with seeds 1–40 and tracked by V0.7 at four gates, each
+run scored by the full evaluator.
+
+| Gate | False tracks | Runs with one | Redundant | Switches | Worst continuity, mean / min | Position RMSE | Initiations, mean |
+|---|---|---|---|---|---|---|---|
+| 0.99 | 6 | 6 | 20 | 52 | 0.9546 / 0.4975 | 1.7970 m | 2363.8 |
+| 0.995 | 7 | 7 | 6 | 22 | 0.9754 / 0.5008 | 1.7568 m | 2355.8 |
+| **0.999** | **12** | **10** | 1 | 2 | 0.9948 / 0.9900 | 1.7477 m | 2340.8 |
+| 0.9999 | 21 | 17 | 1 | 2 | 0.9957 / 0.9917 | 1.7448 m | 2322.5 |
+
+Paired, 0.999 against 0.9999: fewer false tracks on 8 seeds, more on none; identical
+switches on all 40; continuity lower on 14. On every seed the continuity lost equals
+the coverage lost, to the last digit: mean 0.00085, max 0.00670. The tighter gate never
+costs an identity, only a few detections rejected into tentative tracks. Tightening
+was decided from this table; see ADR-020.
+
+### Verification of the verification
+
+| Mutant on `continuity.py` | Caught by |
+|---|---|
+| Detections taken by a tentative track counted as covered | 5 tests |
+| Half-clutter track credited rather than false | 1 |
+| The original false-track rule (no strict-majority target means false) | 1 |
+| Redundant never set | 2 |
+| Covered detections not sorted by time | 1, added after it first escaped |
+| Never-confirmed tracks classified | 1 |
+| Switches computed as distinct tracks minus one | 1 |
+
+The time-sort mutant escaped the first suite: every test's key happened to list its
+rows in time order. docs/conventions.md 6.2 promises that `meas_id` increases with time
+but not that the key is written in that order, so a test now interleaves the key's
+rows.
+
+### Not in this version
+
+ADR-002 promised sanitizers and static analysis at V0.8, and ADR-006 and the V0.1
+environment caveat a Docker image. Neither is done. SYS-012 was taken first as the one
+*requirement* assigned to 0.8.
+
+### Known issues carried into V0.9
+
+- **Track existence is not priced.** It is what stops the gate going tighter: at 0.99
+  identity switches rise from 2 to 52 over forty clutter fields.
+- **Continuity is simulation-only.** Recorded footage has no evaluation key; V0.9's
+  recorded data will need a distance-based method with its radius stated.
+- **SYS-014 still fails** through manoeuvres; an IMM is the remedy.
+- **The V0.8 tooling** above.
+
+---
+
 ## V0.7 — 2026-12-13
 
 **Branch:** `feature/association-cost`

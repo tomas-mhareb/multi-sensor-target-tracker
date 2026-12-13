@@ -106,7 +106,7 @@ The tracker's flags:
 | Flag | Default | What it does |
 |---|---|---|
 | `--q` | 0.5 | Process noise intensity, m^2/s^3 (ADR-010, ADR-014) |
-| `--gate` | 0.9999 | Gating probability. **Not the textbook 0.99.** Since V0.7 a tighter gate no longer loses targets to new identities ([ADR-018](design-decisions.md)) -- at 0.999 every scenario but `F_false_alarms` holds exactly the right number of tracks -- but it starts more tentative tracks and is not measurably better, so the default stays |
+| `--gate` | 0.999 | Gating probability. **Not the textbook 0.99.** Tightened from 0.9999 at V0.8: over forty clutter fields it cuts false tracks from 21 to 12 without costing an identity ([ADR-020](design-decisions.md)). Tighter than 0.999 multiplies identity switches, because nothing yet prices how unlikely a one-scan-old track is to exist |
 | `--confirm-hits` | 3 | M: detections needed to confirm a track, counting the one that initiated it |
 | `--confirm-window` | 5 | N: scans it has to reach M in |
 | `--delete-misses` | 4 | K: consecutive scans with no measurement before deletion |
@@ -142,7 +142,7 @@ Substitute any scenario name for `H_manoeuvring`. The eight available are in
 | `C_multi_target` | **V0.5 SYS-007 scenario.** Ten targets at once |
 | `D_crossing` | **V0.5 association scenario.** Two targets crossing at zero separation |
 | `E_missed_detections` | **V0.6 coasting scenario.** 40% of detections missing. See ADR-016 for why this tests coasting rather than deletion |
-| `F_false_alarms` | **V0.6 track-management scenario.** 80% clutter; 2371 tracks initiated to confirm 3 |
+| `F_false_alarms` | **V0.6 track-management scenario.** 80% clutter; 2395 tracks initiated to confirm 2, neither false |
 | `G_single_clean` | **V0.3 evaluation scenario.** Constant velocity, no clutter |
 | `H_manoeuvring` | **V0.4 tuning scenario.** Two opposing 90 degree turns |
 
@@ -203,7 +203,7 @@ And for a scenario the tracker cannot handle yet:
 | `tracks.jsonl` | tracker (C++) | State estimates, covariances, and each track's lifecycle status |
 | `tracker_config.json` | tracker (C++) | How the run was tracked. Read by the evaluator |
 | `run.log` | tracker (C++) | Structured log: why each track was confirmed or deleted |
-| `metrics.json` | evaluator | RMSE, NIS, NEES |
+| `metrics.json` | evaluator | RMSE, NIS, NEES, and SYS-012's continuity and false tracks (V0.8) |
 | `tracks.png` | `plot_tracks` | Trajectory, position error, NIS against time |
 | `run.png` | `plot_run` | Truth with measurements and clutter overlaid |
 | `truth.png` | `plot_truth` | Ground truth alone, one colour per target |

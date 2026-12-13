@@ -27,7 +27,12 @@ from pathlib import Path
 
 import numpy as np
 
-from mstt.io.measurement_jsonl import FALSE_ALARM_TARGET_ID, read_measurements_jsonl
+from mstt.analysis.continuity import ContinuityMetrics, continuity_metrics
+from mstt.io.measurement_jsonl import (
+    FALSE_ALARM_TARGET_ID,
+    read_measurement_truth_csv,
+    read_measurements_jsonl,
+)
 from mstt.io.track_jsonl import TrackEstimate, read_tracks_jsonl
 from mstt.io.tracker_config import TrackerConfig, read_tracker_config
 from mstt.tracking.association import UNASSIGNED, solve_assignment
@@ -702,12 +707,10 @@ class RunMetrics:
     unassigned_confirmed_tracks: int
     """Confirmed tracks the assignment had no target left for (V0.6).
 
-    **Not a false-track count, and should not be read as one.** On
-    ``F_false_alarms`` every one of these was following the real target: the tracker
-    dropped it and re-acquired it under a new identity, so the surplus measures
-    handovers, not clutter believed. Telling the two apart needs the evaluation key
-    and is SYS-012 at V0.8. Reported here so a partial figure cannot be mistaken for
-    a complete one.
+    **Not a false-track count, and should not be read as one.** It cannot tell a track
+    following clutter from a second identity on a real target. ``continuity`` can, from
+    the evaluation key: on ``F_false_alarms`` the two unassigned tracks here are one of
+    each.
     """
     initiated_track_count: int
     """Tracks initiated over the run, confirmed or not (V0.6). On a cluttered run this
@@ -723,6 +726,9 @@ class RunMetrics:
     ratio cannot see a hole: a track present at the first scan and the last and absent
     for the thirty seconds between them would read as complete coverage.
     """
+    continuity: ContinuityMetrics
+    """SYS-012's track continuity and false-track count, from measurement provenance
+    (V0.8, ADR-019). Simulation only: it needs the evaluation key."""
     estimate_count: int
     update_count: int
     settling_s: float
@@ -743,6 +749,8 @@ class RunMetrics:
 
     def as_dict(self) -> dict:
         data = asdict(self)
+        # The headline figures are properties, which asdict does not see.
+        data["continuity"] = self.continuity.as_dict()
         data["consistency"]["meets_sys_006"] = self.consistency.meets_sys_006
         for recorded, computed in zip(data["estimation"], self.estimation, strict=True):
             recorded["is_consistent"] = computed.is_consistent
@@ -798,6 +806,9 @@ def evaluate_run(
         unassigned_confirmed_tracks=len(confirmed_ids - set(assignment)),
         initiated_track_count=len({e.track_id for e in estimates}),
         scored_scan_fraction=(len(scored_scans) / len(run_scans)) if run_scans else 0.0,
+        continuity=continuity_metrics(
+            estimates, read_measurement_truth_csv(run_dir / "measurement_truth.csv")
+        ),
         estimate_count=len(estimates),
         update_count=sum(1 for estimate in estimates if estimate.is_update),
         settling_s=settling_s,

@@ -801,7 +801,7 @@ that only implementation found. ADR-018 records both.
 
 ## ADR-018 — Associate on the negative log-likelihood, per pair
 
-**Status:** Accepted · V0.7
+**Status:** Accepted · V0.7. Its gate decision is superseded by [ADR-020](#adr-020--tighten-the-gate-to-0999-on-sys-012s-evidence) (V0.8); the association cost stands.
 
 **Context.** ADR-017 root-caused a defect in V0.5's association cost. Minimising the NIS
 compares Mahalanobis distances measured with different rulers, and a freshly initiated
@@ -911,3 +911,120 @@ a sign. The golden file gains a `log_determinants` column holding either one val
 track or one per pair; readers fold by counting, and the two readings coincide wherever
 they are ambiguous. `KalmanFilter::innovation_statistics` returns the NIS and `ln|S|` of
 one `S`, so the gate and the cost cannot disagree about which `S` they mean.
+
+---
+
+## ADR-019 — Measure continuity and false tracks from measurement provenance
+
+**Status:** Accepted · V0.8
+
+**Context.** SYS-012 requires track continuity and false-track count for every run.
+Both need to know, at every moment, which track was following which target. The
+existing scorer pairs each target with one track for the whole run by mean position
+error, so a handover is invisible to it by construction: when one track hands a target
+to another, only one of them can be "the" track.
+
+**Decision.** Decide which target a track was following from **what it consumed**.
+Every `init` and `update` row names the measurement it consumed, and the simulator's
+evaluation key, `measurement_truth.csv`, says which target produced each measurement
+or that none did. Joined, they say exactly what each track was fed. Per target, over
+its detections: **coverage** (taken by a confirmed track), **identity switches**
+(changes of consuming track, in time order) and **continuity** (share held by its
+single most frequent confirmed track). Per ever-confirmed track, over everything it
+consumed: **false** when clutter supplied at least half, otherwise credited with its
+leading target, and **redundant** when another track held that target longer.
+
+**Alternative rejected: distance, as in the CLEAR-MOT benchmark.** Pairing tracks with
+targets within some radius at each scan is the industry-standard method, and it works
+on any data with ground-truth positions. It needs a radius, which is a knob that moves
+the answer. Worse, it fails on exactly the scenario built to test identity:
+`D_crossing`'s targets pass at zero separation, where no radius can say which is which.
+
+**That failure is not hypothetical, and provenance found what distance had missed.**
+V0.5 reported that identity in `D_crossing` "flickers only inside the 0.4 s window
+where the targets are closer together than the sensor's own 7.2 m cross-range
+error". Provenance shows four single-detection exchanges between 19.2 s and 20.6 s, a
+1.4 s window, at separations from 1.4 m to 11.3 m. Each is one track taking the other
+target's detection for a single scan, and each target ends on the identity it started
+with. The qualitative claim stands; the measured bounds were wrong.
+
+**Switches and continuity answer different questions, and both are reported.** A
+swap and a swap back is two switches, the same convention as CLEAR-MOT's ID-switch
+count, so `D_crossing` scores 8 switches while each target is held by one identity for
+98.96% of its detections. Switches count every association error, including
+momentary ones at a crossing; continuity asks whether a target kept its identity.
+Neither alone describes `D_crossing` correctly.
+
+**"False" is defined by clutter, not by the absence of a majority target.** The first
+version credited a track only when one target supplied a strict majority. Working
+through a crossing showed it would label two tracks that swapped targets mid-run as
+false -- counting one identity swap twice, under two names.
+
+**Consequences.**
+
+- **Simulation only**, as SYS-014's estimation consistency is: recorded footage has no
+  evaluation key. When V0.9 brings recorded data, it will need a distance-based method,
+  with its radius chosen and stated, for that data specifically.
+- **Association, not estimation.** A track fed the right measurements is following the
+  right target; how well it estimates that target is what position and velocity RMSE
+  measure.
+- **Initiation lag is charged.** A track's first detections arrive before it is
+  confirmed and count as uncovered, so continuity tops out just below 1 -- 0.9965 on a
+  clean single-target run with M = 3.
+- **The key and the tracks are cross-checked.** A consumed measurement missing from the
+  key, or consumed twice, is an error rather than a skipped row. On its first run the
+  check found an existing test fixture describing a track initiated from a measurement
+  that was never produced.
+
+**What it measured, before the first change it informs.** V0.6 against V0.7 at gate
+0.99, all seven scenarios: identity switches 112 → 26, redundant tracks 27 → 7, and
+the worst-held target's continuity 0.5458 → 0.9080 on `C_multi_target` and
+0.5890 → 0.9734 on `F_false_alarms`. ADR-018's claim, measured by the requirement's
+own metric instead of by ad hoc counts.
+
+---
+
+## ADR-020 — Tighten the gate to 0.999, on SYS-012's evidence
+
+**Status:** Accepted · V0.8. Supersedes ADR-018's gate decision.
+
+**Context.** ADR-018 kept the gate at 0.9999: against 0.999 it was equal on five
+scenarios and mixed on two, and "a parameter change should be justified by a measured
+improvement". That was right on the metrics V0.7 had. SYS-012's metrics add the one
+V0.7 could not see. The only false track in any scenario, at any gate, under either
+version, was `F_false_alarms` at 0.9999 -- and one track on one scenario is not
+evidence of anything.
+
+**Measured, not argued.** `F_false_alarms` regenerated with seeds 1–40, the V0.7
+tracker run at four gates, each run scored by the full evaluator:
+
+| Gate | False tracks | Runs with one | Redundant | Switches | Worst continuity, mean / min | Position RMSE |
+|---|---|---|---|---|---|---|
+| 0.99 | 6 | 6 | 20 | 52 | 0.9546 / 0.4975 | 1.7970 m |
+| 0.995 | 7 | 7 | 6 | 22 | 0.9754 / 0.5008 | 1.7568 m |
+| **0.999** | **12** | **10** | 1 | 2 | 0.9948 / 0.9900 | 1.7477 m |
+| 0.9999 | 21 | 17 | 1 | 2 | 0.9957 / 0.9917 | 1.7448 m |
+
+Paired seed by seed, 0.999 against 0.9999: **fewer false tracks on 8 fields and more
+on none**; identical identity switches on every field; continuity lower on 14 fields.
+On all 40, the continuity lost equals the coverage lost exactly, so the cost is
+entirely detections rejected into tentative tracks -- 0.085 percentage points on
+average, 0.67 at worst -- and never an identity.
+
+**Decision.** Default `gate_probability` = 0.999. A wider gate lets more clutter fall
+inside a tentative clutter track's gate, so clutter sequences confirm; narrowing it
+removes 43% of false tracks for a coverage cost under a tenth of a percentage point.
+Decided by the user from this measurement.
+
+**Not tighter.** At 0.99 false tracks fall again, to 6, but identity switches rise from
+2 to 52 and one field's worst continuity falls to 0.4975. Every rejected target
+detection starts a tentative track on the target, and nothing in the cost prices how
+unlikely a one-scan-old track is to exist (ADR-018). That defect has to be fixed before
+the gate can go tighter.
+
+**Consequences on the shipped scenarios.** `F_false_alarms` loses its one false track
+and confirms 2 tracks instead of 3. Every scenario passes SYS-006 against the new
+truncated expectation of 1.9862. `G`, `H`, `D`, `B` and `E` keep identical RMSE and
+mean NIS. `C_multi_target` pays the measured cost: 13 tracks initiated instead of 10,
+position RMSE 2.1906 m instead of 2.1830 m, continuity 0.9948 instead of 0.9964. Cycle
+time is unaffected.
