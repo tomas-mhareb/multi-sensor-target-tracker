@@ -34,28 +34,29 @@
 /// scans decide. See TrackLifecycle.hpp for the rule and ADR-016 for why a miss is
 /// defined as a scan that arrived rather than a detection that did not.
 ///
-/// **The gate stays at 0.9999, and track management is not what decides that.** The
-/// expectation going into V0.6 was that confirmation and deletion would let the gate
-/// return to the textbook 0.99, since a duplicate started by a rejected measurement
-/// would now fail to confirm and be deleted. Half of that is true: the duplicates do
-/// get deleted, so V0.5's unbounded growth is gone. The conclusion was wrong anyway,
-/// because a measured sweep showed 0.99 is strictly *worse* -- see ADR-017.
+/// **Association minimises nis + ln|S| and gates on the NIS alone (V0.7, ADR-018).**
+/// Until V0.7 it minimised the NIS, and ADR-017 found the consequence: a rejected
+/// measurement does not merely create a track that dies, it creates a *competitor*. A
+/// freshly initiated track carries the full initial_velocity_sigma_mps prior, so its S
+/// is wide and its NIS small whatever its prediction, and it outbid the mature track
+/// for the next real detection until the mature track starved and the target was
+/// handed to a new identity. The ln|S| term charges each track for the area of its own
+/// uncertainty ellipse, which is exactly the advantage the NIS handed out free.
 ///
-/// The reason is that a rejected measurement does not merely create a track that dies.
-/// It creates a *competitor*. A freshly initiated track carries the full
-/// initial_velocity_sigma_mps prior, so its S is large, so its NIS is small whatever
-/// the prediction -- and the assignment minimises NIS. The fresh track therefore
-/// outbids the mature one for the next real detection, the mature track starves, and
-/// the target is handed to a new identity. Confirmed tracks held, by gate:
+/// ln|S| is charged **per pair**, not per track. ADR-004's converted radar measurement
+/// has |R_xy| = r^2 sigma_r^2 sigma_theta^2, so S = H P H' + R_j depends on the
+/// measurement's range as well as on the track; on F_false_alarms the spread in ln|R|
+/// alone is 19.447, more than the whole gate.
 ///
-///     gate p    C_multi_target   D_crossing   F_false_alarms
-///     0.99       12 of 10         2 of 2       6 confirmed ever, 1 target
-///     0.999      11 of 10         2 of 2       2 confirmed ever
-///     0.9999     10 of 10         2 of 2       3 confirmed ever
+/// Confirmed tracks over the run, before and after, same runs and same scorer:
 ///
-/// Tightening the gate makes it worse on every scenario, monotonically. The fix is to
-/// the association cost, not to the gate or the lifecycle, and is deferred to its own
-/// version: ADR-017 records the root cause and the designed remedy.
+///     gate p    C_multi_target (10)   D_crossing (2)   E_missed (1)   F_false_alarms (1)
+///     0.99         24 -> 14              6 -> 3            4 -> 1          6 -> 3
+///     0.999        12 -> 10              2 -> 2            1 -> 1          2 -> 2
+///     0.9999       10 -> 10              2 -> 2            1 -> 1          3 -> 3
+///
+/// On F at 0.99 the target was held by three identities in turn under V0.6 and by one
+/// for the whole run under V0.7.
 ///
 /// **All tracks compete for measurements, tentative and confirmed alike.** Withholding
 /// measurements from tentative tracks would be self-defeating: a real target's
@@ -77,18 +78,22 @@ struct MultiTargetTrackerConfig {
 
     /// Probability that a correct measurement falls inside its own track's gate.
     ///
-    /// **0.9999 rather than the textbook 0.99, and at V0.6 for a different reason than
-    /// at V0.5.** V0.5 widened the gate because every legitimate rejection became a
-    /// permanent duplicate track, with no deletion rule to clear it: measured on
-    /// G_single_clean, the tracker ended with three tracks for one target and a mean
-    /// NIS of 1.22 against the correct 1.87. That reason is gone. At 0.99 V0.6
-    /// initiates nine tracks on the same scenario and deletes eight, ending with one.
+    /// **0.9999 rather than the textbook 0.99, and the reason has changed at every
+    /// version since it was set.** V0.5 widened the gate because every legitimate
+    /// rejection became a permanent duplicate track. V0.6's lifecycle cleared those, and
+    /// the gate stayed wide because a rejected measurement seeded a competitor that
+    /// stole the mature track's target (ADR-017). V0.7's association cost removes that
+    /// (ADR-018): at 0.999 every scenario now holds the right number of tracks.
     ///
-    /// It stays at 0.9999 because tightening it is still worse, for a cause that has
-    /// nothing to do with the lifecycle: a rejected measurement initiates a fresh
-    /// track whose large covariance lets it outbid the mature track it was rejected
-    /// from. See the note at the top of this file for the measured sweep, and ADR-017
-    /// for the root cause and the fix.
+    /// It stays at 0.9999 because a parameter change should be justified by a measured
+    /// improvement, and 0.999 is not one: identical confirmed counts and RMSE on five
+    /// scenarios; on F_false_alarms one fewer false confirmation but 24 more
+    /// initiations; on C_multi_target 3 more initiations and 0.0076 m more RMSE. What a
+    /// tighter gate still costs is initiation -- every rejected
+    /// target detection starts a tentative track sitting on the target, which can win
+    /// the next detection on genuine geometry because nothing in the cost prices how
+    /// unlikely a one-scan-old track is to exist. That is the problem to fix before
+    /// tightening, and ADR-018 records it.
     ///
     /// A further consequence worth knowing: the gate truncates the NIS distribution
     /// SYS-006 measures, so the expected mean NIS is not 2.0 but the truncated mean --

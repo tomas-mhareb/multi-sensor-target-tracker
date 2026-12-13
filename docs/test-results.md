@@ -29,6 +29,193 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
+## V0.7 — 2026-12-13
+
+**Branch:** `feature/association-cost`
+**Platform:** DEV-1 unless stated
+**What is new:** the association cost. Gating is unchanged and still tests the NIS;
+the solver now minimises `nis + ln|S|`, charged per track-measurement pair
+([ADR-018](design-decisions.md)). The filter, the lifecycle and every other parameter
+are unchanged from V0.6. V0.7 changes only which track wins a contested measurement.
+
+### Test suites
+
+| Suite | Count | Result |
+|---|---|---|
+| `pytest python/tests` | **672** | all pass |
+| `ctest --test-dir build` | **205** | all pass |
+| `ruff check` / `ruff format --check` | clean | |
+
+Python grew by 126 and C++ by 22. Most of the Python growth is the golden file,
+replayed in both languages, which went from 20 cases to 38: 11 price `ln|S|` per track
+and 6 per pair, and the 20 pre-existing cases are unchanged in every column they
+already had.
+
+### Requirement verification
+
+| ID | Method | Result |
+|---|---|---|
+| SYS-003 | Test | **Pass** — `tracks.jsonl` and `run.log` byte-identical across reruns of `F_false_alarms` and `C_multi_target`, at gate 0.9999 and at 0.99, where the new cost changes decisions |
+| SYS-005 | Analysis | **Pass** on all seven, every figure identical to V0.6 |
+| SYS-006 | Analysis | **Pass** on all seven, identical to V0.6 |
+| SYS-007 | Test | **Pass** — worst scan 120.99 µs over six runs, an 83× margin; the new term costs 9.2% at the median (below) |
+| SYS-012 | Test | **Partial** — unchanged; the defect that broke continuity is fixed, and the metric is still V0.8 |
+| SYS-014 | Analysis | **Fail** — unchanged from V0.4 |
+
+### At the shipped gate, nothing changes
+
+| | `G` | `H` | `D` | `C` | `B` | `E` | `F` |
+|---|---|---|---|---|---|---|---|
+| Tracks initiated | 1 | 1 | 2 | 10 | 300 | 1 | 2371 |
+| Tracks confirmed | 1 | 1 | 2 | 10 | 1 | 1 | 3 |
+| Position RMSE | 1.8072 m | 2.1422 m | 1.6927 m | 2.1830 m | 1.6762 m | 2.0115 m | 1.5686 m |
+| Velocity RMSE | 0.6692 m/s | 1.7119 m/s | 0.6750 m/s | 0.7207 m/s | 0.6439 m/s | 0.7456 m/s | 0.6208 m/s |
+| Mean NIS | 1.8723 | 2.0035 | 1.9628 | 1.9390 | 1.7865 | 1.9233 | 1.9663 |
+
+Gate 0.9999, `q = 0.5`, lifecycle 3/5/4, 5 s settling. **Identical to V0.6 to the last
+recorded digit on every scenario.** The new term acts only when a gate rejects a
+target's own detection, which at 0.9999 almost never happens.
+
+### Before and after, where it does act
+
+V0.6's tracker was rebuilt from `develop` in a separate worktree, and both versions
+were run on the same measurement files and scored by the same evaluator. Confirmed
+tracks over the run, against the true target count:
+
+| Gate | `C_multi_target` (10) | `D_crossing` (2) | `E_missed_detections` (1) | `F_false_alarms` (1) | `H_manoeuvring` (1) |
+|---|---|---|---|---|---|
+| 0.99 | 24 → **14** | 6 → **3** | 4 → **1** | 6 → **3** | 2 → **1** |
+| 0.995 | 17 → 13 | 3 → **2** | 2 → **1** | 2 → 2 | 2 → **1** |
+| 0.999 | 12 → **10** | 2 → 2 | 1 → 1 | 2 → 2 | 1 → 1 |
+| 0.9999 | 10 → 10 | 2 → 2 | 1 → 1 | 3 → 3 | 1 → 1 |
+
+`B_single_noisy` and `G_single_clean` confirm exactly one track at every gate under
+both versions.
+
+Confirmed tracks **held at the end** of `C_multi_target` at gate 0.99 — the metric
+ADR-017 published — 12 → **10**. V0.6's rebuilt tracker reproduces ADR-017's 12
+exactly, which is what makes the comparison sound.
+
+On `E_missed_detections` at 0.99, position RMSE after settling falls from **2.7152 m
+to 2.0421 m**. Gaps in detection widen a mature track's covariance, so this is the
+scenario where the old outbidding cost most.
+
+**Who held the target**, `F_false_alarms` at gate 0.99:
+
+| Version | Identity over the 60 s run |
+|---|---|
+| V0.6 | track 7, 0.2–19.0 s (181 rows) → track 763, 19.2–55.3 s (354 rows) → track 2264, 56.7–60.0 s |
+| V0.7 | **track 7, 0.2–60.0 s (585 rows)** |
+
+Confirmed tracks later deleted on the same run: 5 → 2, and track 7 — the deletion
+ADR-017 quoted from `run.log` — is no longer among them.
+
+### Why `ln|S|` is charged per pair
+
+The converted radar covariance has `|R_xy| = r² σ_r² σ_θ²`, so a measurement's own
+range enters `S`. Spread in `ln|R|` across each run's measurements:
+
+| Scenario | Range span | Spread |
+|---|---|---|
+| `G_single_clean` | 352.8–448.1 m | 0.478 |
+| `C_multi_target` | 200.1–880.5 m | 2.963 |
+| `F_false_alarms` | 0.1–999.8 m | **19.447** |
+
+The gate at 0.9999 is 18.421. Pieces 1 and 2 of this version charged `ln|S|` per track,
+as the textbook does for a fixed `R`; the measurement above is why that was corrected
+before the tracker used it.
+
+### The forty-field test
+
+A target at 300 m in uniform clutter, four false returns per scan, 600 scans, gate
+0.99, seeds 1–40. A field is lost when no single identity holds the target for 55 of
+its 59.9 s.
+
+| Cost | Fields lost |
+|---|---|
+| `nis` (V0.6) | **13 of 40** — seeds 1 3 8 14 20 22 23 24 25 29 31 38 40 |
+| `nis + ln\|S\|` (V0.7) | **1 of 40** — seed 38 |
+
+Two earlier versions of this test passed with the fix removed, and were caught by
+mutation testing. One field of 120 scans was too short: at gate 0.99 a target's own
+detection is rejected about one time in a hundred, so a competitor rarely appears. 600
+scans drawn through `std::uniform_real_distribution` did discriminate, but the
+standard distributions are implemented differently in libstdc++ and libc++, so the GCC
+runner would have tested a different field; with draws taken from `std::mt19937`
+directly, that one seed no longer discriminated at all. Counting across forty fields is
+what made it a test rather than a coincidence.
+
+### What is left: track existence
+
+Seed 38 loses the target at 30.0 s under **both** costs:
+
+| t | Detection | Track | NIS | `ln\|S\|` | Cost |
+|---|---|---|---|---|---|
+| 29.7 s | 1485 | 1, confirmed | **13.97** | 5.64 | rejected by the gate (9.21) |
+| 29.8 s | 1490 | 1, confirmed | 3.88 | 5.65 | 9.53 |
+| 29.8 s | 1490 | 1158, tentative, one scan old | 0.82 | 7.23 | **8.06** |
+
+The rejected detection at 29.7 s initiated track 1158 sitting on the target. After one
+0.1 s scan its `ln|S|` penalty is 1.58, under the NIS gap of 3.06, so it wins by either
+cost, and by the likelihood it is not wrong. Neither cost represents how much less
+likely a one-scan-old track is to exist than one confirmed on hundreds of detections.
+
+### The gate stays at 0.9999
+
+At 0.999, V0.7 confirms exactly the right number of tracks on every scenario except
+`F_false_alarms`. Against 0.9999 it gives identical confirmed counts and RMSE on five
+scenarios; on F it confirms one fewer false track but initiates 24 more (2395 against
+2371); on C it initiates 3 more and adds 0.0076 m of RMSE (2.1906 against 2.1830). That
+is not a measured improvement, so the default does not move. See ADR-018.
+
+### SYS-007 — what the new term costs
+
+`C_multi_target`, 601 scans, ten tracks, timed around `process_scan` only. Both
+trackers built `RelWithDebInfo`, runs alternated.
+
+| Run | V0.6 median | V0.7 median | V0.6 max | V0.7 max |
+|---|---|---|---|---|
+| 1 | 13.66 µs | 15.33 µs | 49.89 µs | 81.15 µs |
+| 2 | 13.59 µs | 14.89 µs | 144.75 µs | 114.45 µs |
+| 3 | 13.36 µs | 14.20 µs | 89.73 µs | 75.98 µs |
+| 4 | 13.03 µs | 14.21 µs | 63.21 µs | 58.23 µs |
+| 5 | 13.75 µs | 14.37 µs | 115.30 µs | 120.99 µs |
+| 6 | 13.08 µs | 14.90 µs | 59.99 µs | 66.68 µs |
+
+Median per scan averaged over six runs: 13.41 µs → 14.65 µs, **+1.24 µs (+9.2%)**, and
+higher in 6 of 6 paired runs, so it is a real cost and not noise. It is one 2×2
+determinant and one logarithm per pair. Worst scan: **120.99 µs against a 10 ms
+budget, an 83× margin. SYS-007 is met.** The maxima are set by scheduler jitter and
+say nothing about either version.
+
+### Verification of the verification
+
+| Mutant | Caught by |
+|---|---|
+| Sentinel reverted to V0.5's formula (Python / C++) | 5 tests / 1 |
+| Gate tested on the cost instead of the NIS (Python / C++) | 13 / 8 |
+| `ln\|S\|` negated, dropped, halved (Python) | 4, 4, 3 |
+| `ln\|S\|` negated (C++), `total_cost` summing the NIS | 6, 3 |
+| `ln\|R\|` used for `ln\|S\|` in the filter | 3 |
+| `ln\|S\|` halved in the filter | 2 |
+| `ln\|S\|` removed from the tracker | the forty-field test, naming 13 seeds |
+
+Two equivalent mutants, recorded rather than counted as gaps. Bounding the sentinel
+over inadmissible entries too only enlarges it, and the margin is a lower bound.
+Adding a constant to `ln|S|` shifts every same-size assignment equally; only the
+exact-value test notices, which is correct, since the accessor is documented as
+returning `ln|S|`.
+
+### Known issues carried into V0.8
+
+- **Track existence is not priced.** A rejected target detection seeds a tentative
+  track on the target that can win the next detection on genuine geometry. Measured
+  above; it is also why the gate stays wide.
+- **SYS-012 is Partial.** Continuity and false-track count are still not computed.
+- **SYS-014 still fails** through manoeuvres; an IMM is the remedy.
+
+---
+
 ## V0.6 — 2026-12-13
 
 **Branch:** `feature/track-management`
