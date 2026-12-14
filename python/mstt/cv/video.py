@@ -36,3 +36,24 @@ def iter_frames(path: Path) -> Iterator[np.ndarray]:
 def count_frames(path: Path) -> int:
     """Frames actually decoded. The container's own count is an estimate, so not used."""
     return sum(1 for _ in iter_frames(path))
+
+
+def frame_rate(path: Path) -> float:
+    """Frames per second as the container records it.
+
+    Raises:
+        ValueError: if the container records none, rather than letting every
+            timestamp silently become zero or infinite.
+    """
+    import cv2
+
+    if not path.is_file():
+        raise FileNotFoundError(path)
+    capture = cv2.VideoCapture(str(path))
+    try:
+        fps = float(capture.get(cv2.CAP_PROP_FPS))
+    finally:
+        capture.release()
+    if not fps > 0:
+        raise ValueError(f"{path} records no frame rate")
+    return fps

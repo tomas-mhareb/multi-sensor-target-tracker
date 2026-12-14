@@ -137,3 +137,53 @@ def test_a_float_frame_is_refused():
 def test_an_unusable_configuration_is_refused(field, value):
     with pytest.raises(ValueError):
         DetectorConfig(**{field: value})
+
+
+# --- CFAR and clutter blanking ------------------------------------------------------
+
+
+def with_ground(image: np.ndarray, rng: np.random.Generator, texture: float = 15.0) -> np.ndarray:
+    """The bottom third replaced by heavy texture, as a stubble field is."""
+    out = image.copy()
+    out[2 * HEIGHT // 3 :] = 120.0 + rng.normal(0.0, texture, (HEIGHT - 2 * HEIGHT // 3, WIDTH))
+    return out
+
+
+@pytest.mark.parametrize("noise", [1.0, 2.0, 4.0])
+def test_the_clutter_level_on_open_sky_is_the_noise_standard_deviation(noise):
+    """For Gaussian contrast of deviation sigma, 1.4826 median|c| = sigma."""
+    from mstt.cv.detector import clutter_image, contrast_image
+
+    gray = frame_with(sky(np.random.default_rng(6), noise=noise))
+    config = DetectorConfig()
+    level = clutter_image(np.abs(contrast_image(gray, config)), config)
+    middle = level[100:400, 150:500]
+    assert float(np.median(middle)) == pytest.approx(noise, rel=0.15)
+
+
+def test_textured_ground_raises_the_threshold_so_it_makes_no_detection():
+    rng = np.random.default_rng(7)
+    frame = frame_with(with_ground(sky(rng), rng), (320.0, 150.0, 8.0, 5.0, -50.0))
+    found = detect(frame, DetectorConfig(max_clutter=None))
+    assert [round(d.u_px) for d in found] == [320]
+
+
+def test_a_target_in_clutter_is_blanked_and_reported_only_when_asked():
+    rng = np.random.default_rng(8)
+    frame = frame_with(with_ground(sky(rng), rng), (200.0, 450.0, 12.0, 8.0, -120.0))
+    assert detect(frame) == []  # default: max_clutter = 2.5 grey levels
+    (found,) = detect(frame, DetectorConfig(max_clutter=None))
+    assert found.u_px == pytest.approx(200.0, abs=0.5)
+    assert found.clutter > 10.0
+
+
+def test_a_large_drone_does_not_raise_its_own_clutter_level():
+    """The median ignores a target that fills less than half its window."""
+    frame = frame_with(sky(np.random.default_rng(9)), (300.0, 250.0, 37.5, 20.0, -60.0))
+    (found,) = detect(frame)
+    assert found.clutter == pytest.approx(2.0, rel=0.25)
+
+
+def test_a_negative_clutter_limit_is_refused():
+    with pytest.raises(ValueError, match="max_clutter"):
+        DetectorConfig(max_clutter=-1.0)

@@ -52,6 +52,7 @@ considered satisfied, regardless of whether the code appears to work.
 | **SYS-009** | The system shall emit structured log records containing timestamp, component, severity, and optional track identifier, filtered by a configurable severity threshold. | Inspection | 0.6 | Met |
 | **SYS-011** | The system shall fuse measurements from at least two sensor types having different measurement models into a common track state. | Test | 0.9 | Met |
 | **SYS-012** | The system shall report position RMSE, velocity RMSE, track continuity, and false-track count for each scenario run. | Test | 0.8 | Met |
+| **SYS-015** | The system shall detect drones in recorded civilian video, write each detection as a camera measurement in the schema of `conventions.md` section 6.2, and report its detection rate, false-alarm rate and column noise on clips not used to tune it. | Test | 0.10 | Met |
 
 ### Note on SYS-006 and SYS-014
 
@@ -158,6 +159,7 @@ empty cells are honest indications of unverified requirements, not oversights to
 | SYS-012 | `test_continuity.py` (20 tests)<br>`test_metrics.py` continuity in `evaluate_run` (4 tests)<br>`metrics.json` asserted for all seven scenarios in CI's end-to-end loop | Pass — position RMSE, velocity RMSE, track continuity and false-track count reported for every run; see below |
 | SYS-013 | `test_manoeuvre.py` (33 tests)<br>`test_scenario.py` manoeuvre schema and scenario H (18 tests) | Pass |
 | SYS-014 | `test_metrics.py` estimation consistency (14 tests)<br>`test_kalman.py` NEES and chi-squared intervals (13 tests)<br>`mstt.analysis.evaluate --require-sys-014` | **Fail** — measured and recorded; see [`test-results.md`](test-results.md) |
+| SYS-015 | `test_cv_detector.py`, `test_cv_labels.py`, `test_cv_noise.py`, `test_cv_score.py`, `test_cv_measure.py` (synthetic frames and series with known answers)<br>`mstt.cv.score` on held-out clips 058-114, once, at a frozen commit | Pass — measured, with no threshold set in advance: 91.5% detected, 0.72 false alarms a frame, column noise 0.284 ± 0.016 px on held-out clips; detection depends on the scene (58.0% on development clips). See [`test-results.md`](test-results.md) |
 
 ### Note on SYS-010 — blocked for three months, and what the first Linux build found
 

@@ -29,6 +29,95 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
+## V0.10 — in progress
+
+**Branch:** `feature/v0.10-video-detection`
+**Platform:** DEV-1
+**What is new:** detection on recorded civilian video, scored in pixels
+([ADR-025](design-decisions.md)). Detection only: the footage has no radar to start a
+track, and no recorded camera pose.
+
+### Footage and labels
+
+The Svanström Drone Detection Dataset, CC0 1.0: the 114 visible-light drone clips,
+640 x 512 at 30 fps, 300 to 329 frames each, filmed by a camera on a pan/tilt mount
+that follows the target. Fetched by `scripts/fetch_footage.sh`, pinned to dataset
+commit `442d0c6` and checked file by file against its git hashes; not committed.
+
+The labels are per-frame boxes, drawn by hand. Decoded, every clip has one more label
+slot than frames, the first empty; frame `i` takes slot `i + 1`. On the 3621 frames
+where the pairing matters, the shifted box holds more image structure 2087 times to
+1534 (9 standard deviations from even). The boxes are loose -- several pixels -- so
+they decide only whether a detection is on the drone, never where the drone is.
+Clips 106 and 107 have no boxes and are not scored.
+
+### Method
+
+- **Detector** (`mstt.cv.detector`): per frame, contrast against a wide median
+  background; a pixel is foreground if it stands out from its own neighbourhood's
+  clutter level (CFAR); a detection where that clutter exceeds `max_clutter` is not
+  reported.
+- **Sets, fixed before scoring:** development, clips 001-057; held out, 058-114, by
+  block because neighbouring clips share a scene.
+- **Operating point, by a rule written before the held-out clips were scored:** the
+  loosest `max_clutter` at which the development clips average at most one false
+  alarm a frame. It chose 2.5 grey levels (3.0 gave 1.02).
+- **Held-out clips scored once**, at commit `f309bbd`, with nothing changed after.
+- **Column noise** (`mstt.cv.noise`): from frames with exactly one detection on the
+  drone, by second and third differences over consecutive frames, robust (MAD), with
+  a bootstrap over clips. The labels never supply a column.
+
+### Results
+
+| `max_clutter` 2.5 | Development (001-057) | **Held out (058-114)** |
+|---|---|---|
+| Clips / frames | 57 / 17,626 | 55 / 17,266 |
+| Drone detected in labelled frames | 58.0% | **91.5%** |
+| False alarms per frame | 0.59 | **0.72** |
+| Column noise, 2nd differences | 0.279 ± 0.022 px | **0.284 ± 0.016 px** |
+| Column noise, 3rd differences | 0.286 ± 0.023 px | **0.295 ± 0.017 px** |
+| Detector time per frame, DEV-1 | 16.1 ms | 23.6 ms |
+
+![Detection rate against false alarms per frame, development and held-out clips](figures/v0.10-detector-curve.png)
+
+**Column noise reproduces on clips the detector was never tuned on: 0.284 against
+0.279 px.** The second- and third-difference estimates agree on both sets, so the
+camera's own motion is not leaking into them. It measures white, frame-to-frame
+noise -- what a tracker's `sigma_u` models -- and is therefore a lower bound on the
+error against the drone's true centre: an offset that drifts slowly does not appear
+in a difference. In angle, taking the paper's "about 24 degrees" across 640 pixels,
+0.28 px is about 0.18 mrad; scenario I assumed 1.5 px at 800 px focal length,
+1.9 mrad. The angle is approximate; the pixels are the measurement.
+
+**Detection depends on the scene, and no single rate is claimed.** Per clip it is
+bimodal: on the development clips 22 of 57 are at 90% or more and 21 below 50%; held
+out, 46 of 55 and 3. A clip has the drone against sky, where the detector works, or
+against trees and ground, where in one frame a drone looks like a twig and the
+clutter limit removes both. The held-out clips have more sky.
+
+**How it got here, development clips only:**
+
+| Detector | Detected | False alarms per frame |
+|---|---|---|
+| One noise level for the whole frame (first version) | 86.8% | 21.55 |
+| CFAR, everything reported | 89.1% | 11.80 |
+| CFAR, `max_clutter` 2.5 | 58.0% | 0.59 |
+
+(The first row is from every fifth frame, a quick comparison with a prototype; the
+other two from every frame of the final detector.)
+
+Both times are under the 33.3 ms a frame lasts at 30 fps, on DEV-1 only; why the
+held-out clips took longer was not investigated.
+
+### Not measured
+
+- Detection against trees or ground: the detector is limited to targets against sky
+  by design, and reports that limit as the curve above.
+- Any error that varies slowly, such as the centroid moving as the drone turns.
+- Footage from another camera or another place: every clip is from one site.
+
+---
+
 ## V0.9 — 2026-12-13
 
 **Branch:** `feature/ekf-bearing-update`
