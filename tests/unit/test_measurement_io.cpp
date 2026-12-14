@@ -24,6 +24,7 @@
 namespace {
 
 using mstt::io::MeasurementReader;
+using mstt::io::read_cameras;
 using mstt::io::read_sensor_positions;
 using mstt::io::TrackRecord;
 using mstt::io::TrackWriter;
@@ -217,6 +218,47 @@ TEST(RunSummary, RejectsAMalformedPosition) {
     const TempFile file("badpos.json", R"({"sensor_positions": {"radar_0": [1.0]}})");
 
     EXPECT_THROW(static_cast<void>(read_sensor_positions(file.path())), std::runtime_error);
+}
+
+TEST(RunSummary, ReadsEachCamerasPoseAndIntrinsics) {
+    const TempFile file("cameras.json", R"({"sensor_positions": {"camera_0": [-500.0, -50.0]},
+        "cameras": {"camera_0": {"position_m": [-500.0, -50.0], "boresight_rad": 0.75,
+        "focal_length_px": 800.0, "principal_point_px": 640.0, "image_width_px": 1280.0}}})");
+
+    const auto cameras = read_cameras(file.path());
+
+    ASSERT_EQ(cameras.size(), 1U);
+    const auto& camera = cameras.at("camera_0");
+    EXPECT_DOUBLE_EQ(camera.position().x_m, -500.0);
+    EXPECT_DOUBLE_EQ(camera.position().y_m, -50.0);
+    EXPECT_DOUBLE_EQ(camera.boresight_rad(), 0.75);
+    EXPECT_DOUBLE_EQ(camera.focal_length_px(), 800.0);
+    EXPECT_DOUBLE_EQ(camera.principal_point_px(), 640.0);
+    EXPECT_DOUBLE_EQ(camera.image_width_px(), 1280.0);
+}
+
+TEST(RunSummary, ASummaryWithoutCamerasHasNone) {
+    // Every run before V0.9, and every radar-only run since.
+    const TempFile file("nocam.json", R"({"sensor_positions": {"radar_0": [0.0, 0.0]}})");
+    EXPECT_TRUE(read_cameras(file.path()).empty());
+}
+
+TEST(RunSummary, AMalformedCameraIsRefusedByName) {
+    const TempFile missing("cam_missing.json", R"({"cameras": {"camera_7": {"position_m": [0, 0],
+        "boresight_rad": 0.0, "principal_point_px": 640.0, "image_width_px": 1280.0}}})");
+    const TempFile impossible("cam_bad.json", R"({"cameras": {"camera_7": {"position_m": [0, 0],
+        "boresight_rad": 0.0, "focal_length_px": -1.0, "principal_point_px": 640.0,
+        "image_width_px": 1280.0}}})");
+
+    for (const TempFile* file : {&missing, &impossible}) {
+        try {
+            static_cast<void>(read_cameras(file->path()));
+            ADD_FAILURE() << "expected a refusal for " << file->path();
+        } catch (const std::runtime_error& error) {
+            EXPECT_NE(std::string(error.what()).find("camera_7"), std::string::npos)
+                << error.what();
+        }
+    }
 }
 
 // ------------------------------------------------------------------- writer

@@ -2,7 +2,7 @@
 #
 # Build from the repository root (the context must be the whole repository):
 #   docker build -f docker/Dockerfile -t mstt .
-# Run everything CI runs -- C++ unit tests, Python unit tests, all seven scenarios:
+# Run everything CI runs -- C++ unit tests, Python unit tests, all eight scenarios:
 #   docker run --rm mstt
 #
 # This is a test environment, not a deployment image: it exists so a GCC build can

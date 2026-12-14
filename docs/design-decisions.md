@@ -1163,5 +1163,68 @@ make the tracker's errors part of the truth it is scored against.
 **Consequences.** `measurements.jsonl` gains `frame: image` rows. Readers that
 assumed every row is polar had to be told otherwise: the run plot crashed on the
 first camera run, and now draws the camera's field of view instead of its rows; the
-measurement baseline scores radar rows only. The C++ tracker refuses a camera row by
-name until the fusion step of V0.9 teaches it the model.
+measurement baseline scores radar rows only. The track plot had the same defect and
+was fixed with ADR-023.
+
+---
+
+## ADR-023 — A camera refines tracks; the radar alone starts, confirms and deletes them
+
+**Status:** Accepted · V0.9. Extends ADR-001's cycle and ADR-016's lifecycle to a
+second sensor.
+
+**Context.** With ADR-022 the tracker can model a camera row. What a camera frame may
+do to the set of tracks is a separate question. A frame is a scan (one timestamp, one
+sensor), so the V0.6 lifecycle would by default charge every track a hit or a miss
+for it and initiate a track from every column no track took.
+
+**Initiation: never.** A column fixes a line of sight with no range. A track started
+from one would need a range from somewhere, and any default would be a guess placed
+in the state as though it were measured. Unassociated camera columns are counted
+(`camera_measurements_unassociated`) and discarded.
+
+**The lifecycle: untouched by camera frames.**
+
+| Option | For | Against |
+|---|---|---|
+| A: a camera frame is a hit or a miss for every track the camera can see | A camera that repeatedly fails to see a radar clutter track is real evidence against it | A column matches every track anywhere along its line of sight, so a camera hit is weak evidence that a track exists. M, N and K are counted in scans and were measured in radar scans (ADR-020); adding a 10 Hz camera would halve every window in time without anyone choosing to. And a sensor that cannot start a track could confirm one |
+| B: camera frames move no counter | M, N and K keep the meaning ADR-020 measured. G against I then differs only in the state estimates | The camera's evidence against clutter tracks is unused |
+
+**Decision: B.** A is a reasonable change, but one to be measured as a change on its
+own -- against B, on the cluttered scenarios with a camera added -- not slipped in
+with the first fusion.
+
+**Association.** Each camera frame is associated on its own, by the same global
+nearest neighbour, gate and cost as a radar scan (ADR-015, ADR-018), with three
+differences:
+
+1. **Only tracks the camera can see take part.** A track behind the camera or
+   predicted outside its image has no row in the cost matrix, rather than a row of
+   gated-out entries. An invisible prediction has no column and no Jacobian, so
+   S = R, and offered to the solver it would match a detection near column 0 with a
+   NIS near zero. A mutant that removed the filter was caught only after a test put a
+   detection there.
+2. **The gate has one degree of freedom.** The NIS of a column is chi-squared with
+   one. Gating it with the two-dimensional threshold, 13.82 at p = 0.999 instead of
+   10.83, would have admitted a correct column with probability 0.99980, not the
+   configured 0.999. The 1-dof quantile is found by bisecting `erf(sqrt(x/2))` in both
+   languages, and it agrees with `statistics.NormalDist` to 1e-13.
+3. **nu is z - h(x), formed once.** The gate, the cost and the update all reuse the
+   same predicted column and Jacobian, through `statistics_of_innovation` and
+   `update_with_innovation`.
+
+**Scoring: per sensor.** Pooling a 2-dof radar NIS with a 1-dof camera NIS failed
+SYS-006 on I_radar_camera: a mean of 1.4833 against a 2-dof expectation of 1.9862,
+-8.7 standard errors, from a filter whose radar and camera NIS were each on target
+(+1.6 and -1.2 standard errors against their own truncated means). `metrics.json`
+gains `consistency_by_sensor`, each block judged against its own degrees of freedom
+and its own gate-truncated mean, and SYS-006 now requires every sensor to pass.
+`consistency` keeps its meaning (the two-dimensional sensors together), so every
+radar-only run scores to the same bits as before. The truncated moments for one
+degree of freedom are derived in closed form and checked against quadrature to nine
+decimals.
+
+**Consequences.** Radar-only runs are unchanged: tracks.jsonl, run.log and metrics.json
+(apart from the added key) are byte-identical on all seven earlier scenarios.
+Scenario I joins the end-to-end script. The track plot, which crashed on a camera run
+as the run plot had, draws radar NIS only and says how many camera updates it left out.

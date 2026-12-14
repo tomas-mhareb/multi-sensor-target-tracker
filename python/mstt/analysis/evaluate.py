@@ -48,7 +48,36 @@ def _continuity_lines(metrics: RunMetrics) -> list[str]:
     ]
 
 
+def _consistency_lines(block, label: str = "") -> list[str]:
+    prefix = f"  {label}" if label else ""
+    indent = "    " if label else "  "
+    lines = [prefix] if label else []
+    lines += [
+        f"{indent}mean NIS      : {block.mean_nis:.4f} "
+        f"(expected {block.expected_mean_nis:.4f}, "
+        f"s.e. {block.mean_nis_standard_error:.4f}, "
+        f"{block.mean_nis_deviation_se:+.2f} s.e.)",
+        f"{indent}inside {block.confidence:.0%}   : "
+        f"{block.fraction_inside_interval:.4f} of {block.samples} samples "
+        f"({block.fraction_deviation_se:+.2f} s.e.), interval "
+        f"[{block.interval[0]:.4f}, {block.interval[1]:.4f}]",
+    ]
+    return lines
+
+
 def format_report(metrics: RunMetrics) -> str:
+    # One sensor prints as every run before V0.9 did. Several print one block each,
+    # because their NIS have different degrees of freedom and pooling them measures
+    # nothing (see consistency_metrics).
+    per_sensor = len(metrics.consistency_by_sensor) > 1
+    if per_sensor:
+        consistency_lines = []
+        for sensor_id, block in metrics.consistency_by_sensor.items():
+            consistency_lines += _consistency_lines(
+                block, f"{sensor_id} ({block.degrees_of_freedom} dof)"
+            )
+    else:
+        consistency_lines = _consistency_lines(metrics.consistency)
     lines = [
         f"scenario        : {metrics.scenario_name}",
         f"gate / M-N-K    : p = {metrics.tracker_config.gate_probability:g}, "
@@ -83,18 +112,10 @@ def format_report(metrics: RunMetrics) -> str:
         f"{metrics.steady_state.position_bias_m[1]:+.4f}) m after settling",
         f"  improvement   : {metrics.improvement_factor:.2f}x over a single measurement",
         "",
-        "consistency (SYS-006)",
-        f"  mean NIS      : {metrics.consistency.mean_nis:.4f} "
-        f"(expected {metrics.consistency.expected_mean_nis:.4f}, "
-        f"s.e. {metrics.consistency.mean_nis_standard_error:.4f}, "
-        f"{metrics.consistency.mean_nis_deviation_se:+.2f} s.e.)",
-        f"  inside {metrics.consistency.confidence:.0%}   : "
-        f"{metrics.consistency.fraction_inside_interval:.4f} of "
-        f"{metrics.consistency.samples} samples "
-        f"({metrics.consistency.fraction_deviation_se:+.2f} s.e.), interval "
-        f"[{metrics.consistency.interval[0]:.4f}, {metrics.consistency.interval[1]:.4f}]",
-        f"  SYS-006       : {'PASS' if metrics.consistency.meets_sys_006 else 'FAIL'} "
-        "(threshold 90% inside)",
+        "consistency (SYS-006)" + (" — per sensor" if per_sensor else ""),
+        *consistency_lines,
+        f"  SYS-006       : {'PASS' if metrics.meets_sys_006 else 'FAIL'} "
+        "(threshold 90% inside" + (", every sensor)" if per_sensor else ")"),
         "",
         "estimation consistency (SYS-014) — needs truth, so simulation only",
     ]
@@ -145,7 +166,7 @@ def main(argv: list[str] | None = None) -> int:
     print(f"\nwritten         : {out_path}")
 
     failures = []
-    if not metrics.consistency.meets_sys_006:
+    if not metrics.meets_sys_006:
         failures.append("SYS-006")
     if args.require_sys_014 and not all(e.is_consistent for e in metrics.estimation):
         failures.append("SYS-014")

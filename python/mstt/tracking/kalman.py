@@ -250,6 +250,39 @@ def chi_squared_two_dof_truncated_moments(gate_probability: float) -> tuple[floa
     return first, second - first * first
 
 
+def chi_squared_one_dof_truncated_moments(gate_probability: float) -> tuple[float, float]:
+    r"""Mean and variance of a 1-dof chi-squared variable conditioned on passing a gate.
+
+    The camera's counterpart of :func:`chi_squared_two_dof_truncated_moments` (V0.9):
+    a pixel column's NIS has one degree of freedom, and the same gate truncates it.
+
+    A one-dof chi-squared variable is ``Z^2`` for a standard normal ``Z``, and the gate
+    keeps ``|Z| <= a`` with ``a = sqrt(t)``. Integrating by parts against the normal
+    density ``phi``, and dividing by ``P(|Z| <= a) = p``:
+
+    .. math::
+
+        E[X \mid X \le t] &= 1 - 2 a \phi(a) / p \\
+        E[X^2 \mid X \le t] &= 3 - 2 (a^3 + 3a) \phi(a) / p
+
+    which tend to the ungated 1 and 3 as the gate opens. At ``p = 0.999`` the mean is
+    0.988293 and the variance 1.861392. Checked against numerical quadrature of the
+    truncated density (agreement to nine decimals at p = 0.99, 0.999 and 0.9999) and
+    a forty-million-sample Monte Carlo (within one standard error).
+
+    Raises:
+        ValueError: If the probability does not lie strictly in (0, 1).
+    """
+    if not 0.0 < gate_probability < 1.0:
+        raise ValueError(f"gate_probability must lie in (0, 1), got {gate_probability!r}")
+
+    a = math.sqrt(chi_squared_quantile(gate_probability, 1))
+    density = math.exp(-0.5 * a * a) / math.sqrt(2.0 * math.pi)
+    first = 1.0 - 2.0 * a * density / gate_probability
+    second = 3.0 - 2.0 * (a**3 + 3.0 * a) * density / gate_probability
+    return first, second - first * first
+
+
 def normalized_estimation_error_squared(error: np.ndarray, covariance: np.ndarray) -> float:
     """NEES: the squared estimation error measured in units of its own covariance.
 
@@ -289,11 +322,12 @@ def chi_squared_quantile(probability: float, degrees_of_freedom: int) -> float:
     different question, and a gate wants the upper tail only -- a measurement that
     agrees with the prediction far better than expected is not suspicious.
 
-    Only even degrees of freedom are supported; see :func:`chi_squared_interval`.
+    Degrees of freedom 1 and any even number are supported; see
+    :func:`chi_squared_interval`.
     """
-    if degrees_of_freedom <= 0 or degrees_of_freedom % 2 != 0:
+    if degrees_of_freedom <= 0 or (degrees_of_freedom % 2 != 0 and degrees_of_freedom != 1):
         raise ValueError(
-            f"degrees_of_freedom must be positive and even, got {degrees_of_freedom!r}"
+            f"degrees_of_freedom must be 1 or positive and even, got {degrees_of_freedom!r}"
         )
     if not 0.0 < probability < 1.0:
         raise ValueError(f"probability must lie in (0, 1), got {probability!r}")
@@ -301,6 +335,9 @@ def chi_squared_quantile(probability: float, degrees_of_freedom: int) -> float:
     terms = degrees_of_freedom // 2
 
     def cdf(x: float) -> float:
+        if degrees_of_freedom == 1:
+            # The square of one standard normal: P(Z^2 <= x) = erf(sqrt(x / 2)).
+            return math.erf(math.sqrt(x / 2.0))
         half = x / 2.0
         total = 0.0
         term = 1.0
@@ -323,7 +360,7 @@ def chi_squared_quantile(probability: float, degrees_of_freedom: int) -> float:
 
 
 def chi_squared_interval(degrees_of_freedom: int, confidence: float = 0.95) -> tuple[float, float]:
-    """Two-sided chi-squared interval for any **even** number of degrees of freedom.
+    """Two-sided chi-squared interval for one, or any **even** number of, degrees of freedom.
 
     For even ``k = 2m`` the CDF has a closed form with no special functions::
 
@@ -334,13 +371,15 @@ def chi_squared_interval(degrees_of_freedom: int, confidence: float = 0.95) -> t
     adds code to gain iterations that are not worth having: fifty halvings of a
     bracket already reach machine precision, and the whole call happens once per run.
 
-    Only even degrees of freedom are supported, which covers every statistic this
-    project computes: NIS over a 2D measurement, and NEES over a 4-element state. An
-    odd case would need the incomplete gamma function and a dependency to go with it,
-    and would be added when something needs it rather than in advance.
+    Even degrees of freedom cover NIS over a 2D measurement and NEES over a 4-element
+    state. **One degree of freedom was added at V0.9**, for the camera's single pixel
+    column, and it needs no special function either: a chi-squared variable with one
+    degree of freedom is the square of a standard normal, so ``F(x) = erf(sqrt(x/2))``,
+    and ``math.erf`` is in the standard library. Other odd cases would need the
+    incomplete gamma function and are still not supported.
 
     Args:
-        degrees_of_freedom: Positive and even.
+        degrees_of_freedom: 1, or positive and even.
         confidence: Central probability mass to enclose, strictly between 0 and 1.
 
     Returns:

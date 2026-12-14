@@ -1,6 +1,7 @@
 #include "mstt/tracking/MultiTargetTracker.hpp"
 
 #include "mstt/sensors/RadarMeasurementModel.hpp"
+#include "mstt/tracking/Association.hpp"
 
 #include <algorithm>
 #include <stdexcept>
@@ -12,6 +13,31 @@ namespace {
 
 constexpr const char* kRadarSensorType = "radar";
 constexpr const char* kPolarFrame = "polar";
+constexpr const char* kCameraSensorType = "camera";
+constexpr const char* kImageFrame = "image";
+/// A camera measures one quantity, so its NIS has one degree of freedom.
+constexpr int kCameraGateDof = 1;
+
+std::string joined_names(const io::Measurement& measurement) {
+    std::string found;
+    for (const std::string& name : measurement.value_names) {
+        found += (found.empty() ? "" : ", ") + name;
+    }
+    return found;
+}
+
+/// The camera's counterpart of require_radar_measurement: one value, named u_px.
+void require_camera_measurement(const io::Measurement& measurement) {
+    if (measurement.frame != kImageFrame) {
+        throw std::invalid_argument("measurement " + std::to_string(measurement.meas_id) +
+                                    ": expected frame 'image', got '" + measurement.frame + "'");
+    }
+    if (measurement.value_names.size() != 1 || measurement.value_names[0] != "u_px") {
+        throw std::invalid_argument("measurement " + std::to_string(measurement.meas_id) +
+                                    ": expected the single value u_px, got (" +
+                                    joined_names(measurement) + ")");
+    }
+}
 
 /// The order a radar measurement's values and covariance rows must follow.
 ///
@@ -32,13 +58,9 @@ void require_radar_measurement(const io::Measurement& measurement) {
     }
     if (measurement.value_names.size() != 2 || measurement.value_names[0] != "range_m" ||
         measurement.value_names[1] != "bearing_rad") {
-        std::string found;
-        for (const std::string& name : measurement.value_names) {
-            found += (found.empty() ? "" : ", ") + name;
-        }
         throw std::invalid_argument("measurement " + std::to_string(measurement.meas_id) +
                                     ": expected values ordered (range_m, bearing_rad), got (" +
-                                    found + ")");
+                                    joined_names(measurement) + ")");
     }
 }
 
@@ -46,8 +68,10 @@ void require_radar_measurement(const io::Measurement& measurement) {
 
 MultiTargetTracker::MultiTargetTracker(MultiTargetTrackerConfig config,
                                        std::map<std::string, core::CartesianPoint> sensor_positions,
+                                       std::map<std::string, sensors::PinholeCamera> cameras,
                                        logging::Logger* logger)
-    : config_(config), sensor_positions_(std::move(sensor_positions)), logger_(logger) {
+    : config_(config), sensor_positions_(std::move(sensor_positions)), cameras_(std::move(cameras)),
+      logger_(logger) {
     // Validated in the constructor rather than on first use. An M/N/K that can never
     // confirm anything should stop the run before it starts, not after it has
     // processed every scan and reported no tracks.
@@ -71,6 +95,34 @@ core::CartesianPoint MultiTargetTracker::sensor_position(const std::string& sens
     return found->second;
 }
 
+const sensors::PinholeCamera& MultiTargetTracker::camera(const std::string& sensor_id) const {
+    const auto found = cameras_.find(sensor_id);
+    if (found == cameras_.end()) {
+        // As for a missing sensor position: a column cannot be interpreted without
+        // the camera that took it, and no default camera would be right.
+        throw std::invalid_argument("no camera known for sensor '" + sensor_id +
+                                    "'; run_summary.json must list it under 'cameras'");
+    }
+    return found->second;
+}
+
+void MultiTargetTracker::predict_tracks_to(const double t_s) {
+    // Predict every track to the scan's time, before any of them are compared with
+    // any measurement. A track predicted after its neighbour had already been updated
+    // would be compared on a different basis, and the assignment would depend on the
+    // order tracks happen to sit in.
+    for (Track& track : tracks_) {
+        const double dt_s = t_s - track.last_update_t_s;
+        if (dt_s > 0.0) {
+            track.filter.predict(dt_s);
+            track.last_update_t_s = t_s;
+        }
+        // Otherwise the track is already at this instant. Predicting by zero is not a
+        // no-op in the model: F would be the identity but Q would still be added,
+        // inflating the covariance for no elapsed time.
+    }
+}
+
 std::vector<io::TrackRecord>
 MultiTargetTracker::process_scan(const std::vector<io::Measurement>& scan) {
     std::vector<io::TrackRecord> records;
@@ -91,7 +143,28 @@ MultiTargetTracker::process_scan(const std::vector<io::Measurement>& scan) {
                 "a scan must share one timestamp and one sensor; measurement " +
                 std::to_string(measurement.meas_id) + " does not match the first");
         }
-        require_radar_measurement(measurement);
+        if (measurement.sensor_type == kCameraSensorType) {
+            require_camera_measurement(measurement);
+        } else if (measurement.sensor_type == kRadarSensorType) {
+            require_radar_measurement(measurement);
+        } else {
+            throw std::invalid_argument("measurement " + std::to_string(measurement.meas_id) +
+                                        ": unknown sensor_type '" + measurement.sensor_type +
+                                        "'; supported types are 'radar' and 'camera'");
+        }
+        if (measurement.sensor_type != scan.front().sensor_type) {
+            throw std::invalid_argument("a scan must come from one sensor type; measurement " +
+                                        std::to_string(measurement.meas_id) +
+                                        " does not match the first");
+        }
+    }
+
+    if (scan.front().sensor_type == kCameraSensorType) {
+        // Looked up before any track is predicted, so an unknown camera leaves the
+        // tracker exactly as it was.
+        const sensors::PinholeCamera& scan_camera = camera(sensor_id);
+        predict_tracks_to(scan_t_s);
+        return process_camera_scan(scan, scan_camera);
     }
 
     // Convert every measurement once. Doing it inside the cost loop would repeat the
@@ -106,20 +179,7 @@ MultiTargetTracker::process_scan(const std::vector<io::Measurement>& scan) {
             sensor));
     }
 
-    // Predict every track to the scan's time, before any of them are compared with
-    // any measurement. A track predicted after its neighbour had already been updated
-    // would be compared on a different basis, and the assignment would depend on the
-    // order tracks happen to sit in.
-    for (Track& track : tracks_) {
-        const double dt_s = scan_t_s - track.last_update_t_s;
-        if (dt_s > 0.0) {
-            track.filter.predict(dt_s);
-            track.last_update_t_s = scan_t_s;
-        }
-        // Otherwise the track is already at this instant. Predicting by zero is not a
-        // no-op in the model: F would be the identity but Q would still be added,
-        // inflating the covariance for no elapsed time.
-    }
+    predict_tracks_to(scan_t_s);
 
     const auto track_count = static_cast<Eigen::Index>(tracks_.size());
     const auto measurement_count = static_cast<Eigen::Index>(scan.size());
@@ -150,9 +210,8 @@ MultiTargetTracker::process_scan(const std::vector<io::Measurement>& scan) {
         }
     }
 
-    const Assignment assignment =
-        associate(nis_values, gate_threshold(config_.gate_probability),
-                  association_cost(nis_values, log_determinants));
+    const Assignment assignment = associate(nis_values, gate_threshold(config_.gate_probability),
+                                            association_cost(nis_values, log_determinants));
 
     // Records are built as the work happens but their status is filled in afterwards,
     // because a track's status for this scan is not decided until every track's
@@ -354,6 +413,102 @@ MultiTargetTracker::process_scan(const std::vector<io::Measurement>& scan) {
                      [](const io::TrackRecord& left, const io::TrackRecord& right) {
                          return left.track_id < right.track_id;
                      });
+    return records;
+}
+
+std::vector<io::TrackRecord>
+MultiTargetTracker::process_camera_scan(const std::vector<io::Measurement>& scan,
+                                        const sensors::PinholeCamera& camera) {
+    const double scan_t_s = scan.front().t_s;
+
+    // Which tracks the camera can see, and where it expects each. Only these take
+    // part: a track behind the camera or outside its image has no predicted column to
+    // compare with, and ADR-022 records what happens if one is forced -- near the edge
+    // of the field of view S grows without limit and the gate admits anything.
+    std::vector<std::size_t> visible;
+    std::vector<sensors::ColumnPrediction> predictions;
+    for (std::size_t index = 0; index < tracks_.size(); ++index) {
+        const sensors::ColumnPrediction prediction =
+            sensors::predict_column(tracks_[index].filter.state(), camera);
+        if (prediction.visibility == sensors::Visibility::Visible) {
+            visible.push_back(index);
+            predictions.push_back(prediction);
+        }
+    }
+
+    // The same two matrices as a radar scan, built from the extended model: nu is
+    // z - h(x), and S = H P H' + R with H the column Jacobian at the prediction. The
+    // update below reuses exactly these nu and H, so the gate, the cost and the update
+    // cannot disagree about either.
+    const auto row_count = static_cast<Eigen::Index>(visible.size());
+    const auto column_count = static_cast<Eigen::Index>(scan.size());
+    Eigen::MatrixXd nis_values(row_count, column_count);
+    Eigen::MatrixXd log_determinants(row_count, column_count);
+    for (Eigen::Index row = 0; row < row_count; ++row) {
+        const auto& prediction = predictions[static_cast<std::size_t>(row)];
+        const Track& track = tracks_[visible[static_cast<std::size_t>(row)]];
+        for (Eigen::Index column = 0; column < column_count; ++column) {
+            const io::Measurement& measurement = scan[static_cast<std::size_t>(column)];
+            const Eigen::Matrix<double, 1, 1> innovation(measurement.values[0] -
+                                                         prediction.column_px);
+            const Eigen::Matrix<double, 1, 1> noise = measurement.covariance;
+            const auto statistics =
+                track.filter.statistics_of_innovation<1>(innovation, prediction.jacobian, noise);
+            nis_values(row, column) = statistics.nis;
+            log_determinants(row, column) = statistics.log_determinant;
+        }
+    }
+
+    const Assignment assignment =
+        associate(nis_values, gate_threshold(config_.gate_probability, kCameraGateDof),
+                  association_cost(nis_values, log_determinants));
+
+    std::vector<io::TrackRecord> records;
+    for (const auto& [row, column] : assignment.pairs) {
+        const auto& prediction = predictions[static_cast<std::size_t>(row)];
+        Track& track = tracks_[visible[static_cast<std::size_t>(row)]];
+        const io::Measurement& measurement = scan[static_cast<std::size_t>(column)];
+
+        const Eigen::Matrix<double, 1, 1> innovation(measurement.values[0] - prediction.column_px);
+        const Eigen::Matrix<double, 1, 1> noise = measurement.covariance;
+        const auto report =
+            track.filter.update_with_innovation<1>(innovation, prediction.jacobian, noise);
+        track.last_update_t_s = scan_t_s;
+        ++camera_updates_;
+
+        if (logger_ != nullptr && logger_->enabled(logging::Severity::Trace)) {
+            logger_->log(scan_t_s, logging::Severity::Trace, "tracker",
+                         "camera measurement " + std::to_string(measurement.meas_id) +
+                             " associated, NIS " + std::to_string(report.nis),
+                         track.track_id);
+        }
+
+        io::TrackRecord record;
+        record.kind = "update";
+        record.t_s = scan_t_s;
+        record.track_id = track.track_id;
+        record.meas_id = measurement.meas_id;
+        record.sensor_id = measurement.sensor_id;
+        record.nis = report.nis;
+        record.status = std::string(to_string(track.status));
+        record.state = track.filter.state();
+        record.covariance = track.filter.covariance();
+        records.push_back(std::move(record));
+    }
+
+    const auto unassociated = static_cast<long long>(scan.size() - assignment.pairs.size());
+    camera_measurements_unassociated_ += unassociated;
+
+    if (logger_ != nullptr && logger_->enabled(logging::Severity::Debug)) {
+        logger_->log(scan_t_s, logging::Severity::Debug, "tracker",
+                     std::to_string(scan.size()) + " camera measurements, " +
+                         std::to_string(visible.size()) + " of " + std::to_string(tracks_.size()) +
+                         " tracks visible, " + std::to_string(assignment.pairs.size()) +
+                         " associated, " + std::to_string(unassociated) + " discarded");
+    }
+
+    // Assignment pairs come sorted by row, rows follow tracks_, and tracks_ is in
+    // ascending id order, so the records already are too.
     return records;
 }
 

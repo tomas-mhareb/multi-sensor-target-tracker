@@ -19,16 +19,17 @@ tracker="$build_dir/apps/tracker"
 test -x "$tracker" || { echo "no tracker at $tracker; build first" >&2; exit 1; }
 "$tracker" --version
 
-# All seven trackable scenarios, because each exercises a different path: G is the
+# All eight trackable scenarios, because each exercises a different path: G is the
 # constant-velocity case the filter's model matches, H adds turns it does not, D is
 # two targets crossing at zero separation, C is ten targets at once (the SYS-007
 # case), B has missed detections and light clutter, E is 40 percent missed
-# detections, and F is 80 percent clutter -- the case that needs V0.6 track
-# management to terminate at all.
+# detections, F is 80 percent clutter -- the case that needs V0.6 track
+# management to terminate at all -- and I is G with a camera added (V0.9), the only
+# scenario with a sensor that measures no range.
 #
 # A_single_cv is excluded: it has no sensor, so there is nothing to track.
 for scenario in G_single_clean H_manoeuvring D_crossing C_multi_target \
-                B_single_noisy E_missed_detections F_false_alarms; do
+                B_single_noisy E_missed_detections F_false_alarms I_radar_camera; do
     run="data/runs/$scenario"
     python -m mstt.sim.run --scenario "config/scenarios/$scenario.yaml"
     "$tracker" --run "$run"
@@ -43,4 +44,4 @@ for scenario in G_single_clean H_manoeuvring D_crossing C_multi_target \
     python -c "import json, sys; c = json.load(open(sys.argv[1]))['continuity']; [c[k] for k in ('identity_switches', 'false_tracks', 'min_continuity')]" "$run/metrics.json"
     python -m mstt.viz.plot_tracks --run "$run"
 done
-echo "end to end: all seven scenarios passed"
+echo "end to end: all eight scenarios passed"
