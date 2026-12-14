@@ -97,7 +97,7 @@ TEST(MultiTargetTracker, KeepsTwoWellSeparatedTargetsOnTheirOwnTracks) {
         const double t_s = 0.1 * step;
         const double x = 300.0 + 10.0 * t_s;
         tracker.process_scan(
-            {radar_at(step * 2, t_s, x, 0.0), radar_at(step * 2 + 1, t_s, x, 300.0)});
+            {radar_at(2LL * step, t_s, x, 0.0), radar_at(2LL * step + 1, t_s, x, 300.0)});
     }
 
     EXPECT_EQ(tracker.track_count(), 2U);
@@ -268,8 +268,8 @@ TEST(MultiTargetTracker, IsDeterministic) {
         for (int step = 0; step <= 30; ++step) {
             const double t_s = 0.1 * step;
             for (const auto& record :
-                 tracker.process_scan({radar_at(step * 2, t_s, 300.0 + t_s * 8.0, 0.0),
-                                       radar_at(step * 2 + 1, t_s, 0.0, 300.0 + t_s * 8.0)})) {
+                 tracker.process_scan({radar_at(2LL * step, t_s, 300.0 + t_s * 8.0, 0.0),
+                                       radar_at(2LL * step + 1, t_s, 0.0, 300.0 + t_s * 8.0)})) {
                 states.push_back(record.state(0));
                 states.push_back(record.state(1));
             }
@@ -363,7 +363,6 @@ namespace {
 
 using mstt::logging::Logger;
 using mstt::logging::Severity;
-using mstt::tracking::TrackLifecycleConfig;
 using mstt::tracking::TrackStatus;
 
 /// A tracker with a named lifecycle, so each test states the M/N/K it depends on
@@ -661,8 +660,6 @@ std::vector<Measurement> cluttered_target_stream(const unsigned seed) {
     return stream;
 }
 
-} // namespace
-
 /// Longest time any single confirmed identity held, over one cluttered run.
 double longest_confirmed_span_s(const unsigned seed, const double gate_probability) {
     MultiTargetTrackerConfig config;
@@ -689,6 +686,8 @@ double longest_confirmed_span_s(const unsigned seed, const double gate_probabili
     }
     return longest;
 }
+
+} // namespace
 
 TEST(MultiTargetTracker, OneTargetInClutterKeepsItsIdentityAcrossFortyClutterFields) {
     // ADR-017's defect at the level it was found. A measurement rejected by a mature
@@ -722,9 +721,10 @@ TEST(MultiTargetTracker, OneTargetInClutterKeepsItsIdentityAcrossFortyClutterFie
     // both sides: removing ln|S| produces thirteen, and a change elsewhere that flips
     // one or two borderline fields should not be mistaken for this defect returning.
     //
-    // The gate is 0.99 deliberately. At the shipped 0.9999 almost nothing is rejected,
-    // so a competitor is almost never created, and the defect barely shows -- which is
-    // precisely why V0.5 had to widen the gate in the first place.
+    // The gate is 0.99 deliberately. At the shipped 0.999, and at the 0.9999 used before
+    // V0.8, a target's own detection is rejected so rarely that a competitor is seldom
+    // created and the defect barely shows -- which is precisely why V0.5 had to widen
+    // the gate in the first place.
     constexpr double kHeldThreshold_s = 55.0;
     constexpr int kAllowedLosses = 3;
 

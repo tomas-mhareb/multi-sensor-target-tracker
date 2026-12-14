@@ -278,17 +278,22 @@ TEST(TrackLifecycle, EveryOutcomeSequenceUpToTwelveScansObeysTheStatedRules) {
                     if (!should_be_confirmed && hits >= config.confirm_hits) {
                         should_be_confirmed = true;
                     }
-                    if (misses >= config.delete_misses) {
-                        should_be_deleted = true;
-                    } else if (!should_be_confirmed && scan_number >= config.confirm_window_scans) {
+                    // The two ways to die: K misses in a row, or the confirmation
+                    // window running out first.
+                    const bool missed_out = misses >= config.delete_misses;
+                    const bool window_expired =
+                        !should_be_confirmed && scan_number >= config.confirm_window_scans;
+                    if (missed_out || window_expired) {
                         should_be_deleted = true;
                     }
                 }
 
-                const TrackStatus expected =
-                    should_be_deleted
-                        ? TrackStatus::Deleted
-                        : (should_be_confirmed ? TrackStatus::Confirmed : TrackStatus::Tentative);
+                TrackStatus expected = TrackStatus::Tentative;
+                if (should_be_deleted) {
+                    expected = TrackStatus::Deleted;
+                } else if (should_be_confirmed) {
+                    expected = TrackStatus::Confirmed;
+                }
                 ASSERT_EQ(history[scan], expected)
                     << "sequence " << outcomes << " at scan " << scan_number;
             }

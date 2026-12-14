@@ -11,6 +11,7 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -99,11 +100,11 @@ TEST(Frames, BearingCoversAllFourQuadrants) {
     };
     // The West and South-West cases are the ones atan(y/x) reports incorrectly; the
     // North and South cases are the ones it cannot evaluate at all.
-    const Case cases[] = {
+    const std::array<Case, 6> cases = {{
         {100.0, 0.0, 0.0, "East"},          {0.0, 100.0, 90.0, "North"},
         {-100.0, 0.0, 180.0, "West"},       {0.0, -100.0, -90.0, "South"},
         {100.0, 100.0, 45.0, "North-East"}, {-100.0, -100.0, -135.0, "South-West"},
-    };
+    }};
 
     for (const Case& c : cases) {
         const PolarPoint polar = mstt::core::to_polar(CartesianPoint{c.x_m, c.y_m});
@@ -117,8 +118,11 @@ TEST(Frames, BearingCoversAllFourQuadrants) {
 }
 
 TEST(Frames, RoundTripIsIdentity) {
-    for (double x_m = -1000.0; x_m <= 1000.0; x_m += 250.0) {
-        for (double y_m = -1000.0; y_m <= 1000.0; y_m += 250.0) {
+    // Integer counters: a floating-point counter's trip count depends on rounding.
+    for (int i = -4; i <= 4; ++i) {
+        for (int j = -4; j <= 4; ++j) {
+            const double x_m = 250.0 * i;
+            const double y_m = 250.0 * j;
             const CartesianPoint back = mstt::core::to_cartesian(
                 mstt::core::to_polar(CartesianPoint{x_m, y_m}));
 
@@ -147,7 +151,10 @@ TEST(Frames, WrapAngleRemovesWholeRevolutions) {
 }
 
 TEST(Frames, WrapAngleAlwaysWithinPi) {
-    for (double angle = -50.0; angle <= 50.0; angle += 0.37) {
+    // -50 to 49.9 rad in steps of 0.37: the same sweep a floating-point counter
+    // would make, without a trip count that depends on accumulated rounding.
+    for (int step = 0; step <= 270; ++step) {
+        const double angle = -50.0 + 0.37 * step;
         const double wrapped = mstt::core::wrap_angle(angle);
         EXPECT_GE(wrapped, -kPi - 1e-12) << "at " << angle;
         EXPECT_LE(wrapped, kPi + 1e-12) << "at " << angle;

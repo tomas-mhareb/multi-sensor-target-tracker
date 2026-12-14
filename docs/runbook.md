@@ -59,17 +59,80 @@ cmake -B build -G Ninja -DMSTT_WARNINGS_AS_ERRORS=ON && cmake --build build
 Use that before committing C++ changes. The default local build leaves warnings as
 warnings so it stays possible to compile mid-way through writing something.
 
+### Sanitizer build (V0.8.1)
+
+AddressSanitizer and UndefinedBehaviorSanitizer, in a separate build directory so
+the release build's figures are never measured on instrumented code:
+
+```bash
+cmake -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DMSTT_ENABLE_SANITIZERS=ON -DMSTT_WARNINGS_AS_ERRORS=ON && cmake --build build-asan
+```
+
+```bash
+ctest --test-dir build-asan --output-on-failure
+```
+
+Any report aborts the test that triggered it. Run the scenarios through
+`build-asan/apps/tracker` the same way as the release tracker (`scripts/end_to_end.sh
+build-asan`). Its cycle time is 100 to 500 times the release build's, so never quote
+a timing from it. Two limits:
+
+- **No leak detection on macOS.** Apple's AddressSanitizer has none; leaks are only
+  checked by CI's sanitizer job on Linux.
+- **Only our code is instrumented.** GoogleTest is built without the flags, so a bad
+  read inside an `EXPECT_EQ(p[i], ...)` happens in GoogleTest's code, by reference,
+  and is not caught. Read into a local first if a test is meant to probe memory.
+
+### Static analysis (V0.8.1)
+
+clang-tidy, pinned to 21.1.1 because a different version runs different checks. The
+configuration, and why each excluded check is off, is in `.clang-tidy`. Any finding
+fails.
+
+```bash
+.venv/bin/pip install clang-tidy==21.1.1
+```
+
+```bash
+git ls-files 'src/*.cpp' 'apps/*.cpp' 'tests/*.cpp' | xargs -P 8 -n 1 .venv/bin/clang-tidy -p build --quiet --extra-arg=-isysroot$(xcrun --show-sdk-path)
+```
+
+Between three and a half and eight and a half minutes on DEV-1, depending on what else
+the machine is doing. **The `-isysroot` argument is required on
+macOS** and must be dropped on Linux. Without it clang-tidy cannot find `<cmath>`,
+every file fails to parse, and it still prints warnings from the broken parse --
+confident, specific, and wrong. V0.8.1's first run reported an unused `seed`
+parameter that was plainly used. If a finding looks impossible, search the output
+for `file not found` before believing it.
+
+### GCC in Docker (V0.8.1)
+
+`docker/Dockerfile` is the CI runner's Ubuntu release with GCC, and its default
+command runs everything CI runs. On any machine with Docker:
+
+```bash
+docker build -f docker/Dockerfile -t mstt .
+```
+
+```bash
+docker run --rm mstt
+```
+
+It is a test environment, not a deployment image. `.dockerignore` keeps local build
+directories, virtual environments, run output, and every secret pattern from
+`.gitignore` out of it: the image is built from the working tree, not from git.
+
 ---
 
 ## 2. Run the tests
 
-Python — 314 tests, about 6 seconds:
+Python — 696 tests, about 7 seconds:
 
 ```bash
 .venv/bin/python -m pytest python/tests -q
 ```
 
-C++ — 86 tests, about 0.8 seconds:
+C++ — 205 tests, about 3 seconds:
 
 ```bash
 ctest --test-dir build --output-on-failure
@@ -106,7 +169,7 @@ The tracker's flags:
 | Flag | Default | What it does |
 |---|---|---|
 | `--q` | 0.5 | Process noise intensity, m^2/s^3 (ADR-010, ADR-014) |
-| `--gate` | 0.9999 | Gating probability. **Not the textbook 0.99.** Since V0.7 a tighter gate no longer loses targets to new identities ([ADR-018](design-decisions.md)) -- at 0.999 every scenario but `F_false_alarms` holds exactly the right number of tracks -- but it starts more tentative tracks and is not measurably better, so the default stays |
+| `--gate` | 0.999 | Gating probability. **Not the textbook 0.99.** Tightened from 0.9999 at V0.8: over forty clutter fields it cuts false tracks from 21 to 12 without costing an identity ([ADR-020](design-decisions.md)). Tighter than 0.999 multiplies identity switches, because nothing yet prices how unlikely a one-scan-old track is to exist |
 | `--confirm-hits` | 3 | M: detections needed to confirm a track, counting the one that initiated it |
 | `--confirm-window` | 5 | N: scans it has to reach M in |
 | `--delete-misses` | 4 | K: consecutive scans with no measurement before deletion |
@@ -142,7 +205,7 @@ Substitute any scenario name for `H_manoeuvring`. The eight available are in
 | `C_multi_target` | **V0.5 SYS-007 scenario.** Ten targets at once |
 | `D_crossing` | **V0.5 association scenario.** Two targets crossing at zero separation |
 | `E_missed_detections` | **V0.6 coasting scenario.** 40% of detections missing. See ADR-016 for why this tests coasting rather than deletion |
-| `F_false_alarms` | **V0.6 track-management scenario.** 80% clutter; 2371 tracks initiated to confirm 3 |
+| `F_false_alarms` | **V0.6 track-management scenario.** 80% clutter; 2395 tracks initiated to confirm 2, neither false |
 | `G_single_clean` | **V0.3 evaluation scenario.** Constant velocity, no clutter |
 | `H_manoeuvring` | **V0.4 tuning scenario.** Two opposing 90 degree turns |
 
@@ -203,7 +266,7 @@ And for a scenario the tracker cannot handle yet:
 | `tracks.jsonl` | tracker (C++) | State estimates, covariances, and each track's lifecycle status |
 | `tracker_config.json` | tracker (C++) | How the run was tracked. Read by the evaluator |
 | `run.log` | tracker (C++) | Structured log: why each track was confirmed or deleted |
-| `metrics.json` | evaluator | RMSE, NIS, NEES |
+| `metrics.json` | evaluator | RMSE, NIS, NEES, and SYS-012's continuity and false tracks (V0.8) |
 | `tracks.png` | `plot_tracks` | Trajectory, position error, NIS against time |
 | `run.png` | `plot_run` | Truth with measurements and clutter overlaid |
 | `truth.png` | `plot_truth` | Ground truth alone, one colour per target |
@@ -359,9 +422,11 @@ git show v<X.Y.Z>:CMakeLists.txt | grep VERSION && git show v<X.Y.Z>:python/pypr
 
 ### Current status
 
-**Running and green since 2026-12-13.** Both jobs pass on `main` and `develop`:
-546 Python cases, then 183 C++ cases plus all seven trackable scenarios end to end,
-on ubuntu-26.04.
+**Running and green since 2026-12-13.** At V0.8.1, five jobs pass on ubuntu-26.04:
+696 Python cases; 205 C++ cases plus all seven trackable scenarios end to end, once
+as a release build and once under the sanitizers; clang-tidy with no findings; and
+the Docker image running all of it again. The table at the end of this section lists
+what each job runs.
 
 Three faults preceded that, in sequence, and the third is the instructive one:
 
@@ -391,8 +456,9 @@ nothing further should be needed.
 ### Reproducing a GCC-only failure
 
 There is no GCC and no Docker on DEV-1, and `g++` there is Apple Clang under another
-name — so a warning of this class cannot currently be reproduced locally, and the
-runner is the only GCC oracle available. Push the branch and read the job:
+name. Since V0.8.1 any machine with Docker can reproduce the runner's GCC build with
+`docker/Dockerfile` (section 1). On DEV-1 the runner is still the only GCC available:
+push the branch, trigger the workflow on it (below), and read the job:
 
 ```bash
 gh run list --limit 3 && gh run view <run-id> --log-failed | grep -E "error:"
@@ -434,7 +500,10 @@ gh run watch
 | Job | Steps |
 |---|---|
 | **Python lint and unit tests** | `ruff check`, `ruff format --check`, `pytest`, simulator smoke test |
-| **C++ build and unit tests** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then the full pipeline over both `G_single_clean` and `H_manoeuvring` |
+| **C++ build and unit tests (release)** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then `scripts/end_to_end.sh`: all seven trackable scenarios simulated, tracked, and scored |
+| **C++ build and unit tests (sanitizers)** | The same steps on a Debug build with ASan, UBSan, and leak detection (V0.8.1) |
+| **C++ static analysis (clang-tidy)** | clang-tidy 21.1.1 over every C++ source; any finding fails (V0.8.1) |
+| **Docker image builds and passes** | Builds `docker/Dockerfile` and runs its default command: both test suites and all seven scenarios (V0.8.1) |
 
 The scorer exits non-zero when SYS-006 fails, so a filter that becomes dishonest about
 its own uncertainty fails the build.

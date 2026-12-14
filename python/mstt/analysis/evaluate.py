@@ -26,6 +26,28 @@ from pathlib import Path
 from mstt.analysis.metrics import DEFAULT_SETTLING_S, RunMetrics, evaluate_run
 
 
+def _continuity_lines(metrics: RunMetrics) -> list[str]:
+    """SYS-012's block. Worst target named, since a mean over ten targets can hide one
+    that changed identity five times."""
+    continuity = metrics.continuity
+    worst = min(continuity.targets, key=lambda t: (t.continuity, t.target_id))
+    targets = len(continuity.targets)
+    plural = "target" if targets == 1 else "targets"
+    return [
+        "continuity (SYS-012) — from the evaluation key, so simulation only",
+        f"  switches      : {continuity.identity_switches} identity switches across "
+        f"{targets} {plural}",
+        f"  continuity    : {worst.continuity:.4f} worst (target {worst.target_id}), "
+        f"{continuity.mean_continuity:.4f} mean — share of a target's detections held "
+        "by one identity",
+        f"  covered       : {continuity.min_coverage:.4f} worst — share of a target's "
+        "detections taken by a confirmed track",
+        f"  false tracks  : {continuity.false_tracks} of {len(continuity.tracks)} "
+        "confirmed, fed mostly by clutter",
+        f"  redundant     : {continuity.redundant_tracks}, a second identity on a real target",
+    ]
+
+
 def format_report(metrics: RunMetrics) -> str:
     lines = [
         f"scenario        : {metrics.scenario_name}",
@@ -41,6 +63,8 @@ def format_report(metrics: RunMetrics) -> str:
         f"{metrics.unassigned_confirmed_tracks} confirmed with none left",
         f"  coverage      : {metrics.scored_scan_fraction:.2%} of the run's scans have "
         "an estimate from a scored track",
+        "",
+        *_continuity_lines(metrics),
         "",
         "accuracy (SYS-005)",
         f"  measurements  : position RMSE {metrics.baseline.position_rmse_m:.4f} m, "

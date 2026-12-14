@@ -101,3 +101,28 @@ def write_measurement_truth_csv(path: Path | str, pairs: Iterable[tuple[int, int
             written += 1
 
     return written
+
+
+def read_measurement_truth_csv(path: Path | str) -> dict[int, int]:
+    """Read the evaluation key back: ``meas_id -> target_id``.
+
+    :data:`FALSE_ALARM_TARGET_ID` marks a measurement no target produced. Like the
+    writer, this is for scoring only -- the tracking engine never sees the key.
+
+    Raises:
+        FileNotFoundError: If the run has no key, naming the file so the cause is not
+            mistaken for a missing run.
+        ValueError: If a ``meas_id`` appears twice, which would make a measurement's
+            origin ambiguous and every metric built on it meaningless.
+    """
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"no evaluation key at {path}; re-run the simulator")
+    key: dict[int, int] = {}
+    with path.open(newline="") as handle:
+        for row in csv.DictReader(handle):
+            meas_id = int(row["meas_id"])
+            if meas_id in key:
+                raise ValueError(f"meas_id {meas_id} appears twice in {path}")
+            key[meas_id] = int(row["target_id"])
+    return key
