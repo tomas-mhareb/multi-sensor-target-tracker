@@ -335,8 +335,10 @@ data/runs/<scenario_name>/
   measurements.jsonl      # V0.2  noisy sensor measurements (tracker input)
   measurement_truth.csv   # V0.2  evaluation key, never read by the tracker
   tracks.jsonl            # V0.3  tracker output
-  metrics.json            # V0.3  computed performance metrics
+  metrics.json            # V0.3  computed performance metrics, reproducible from the seed
   run.log                 # V0.6  structured log
+  tracker_config.json     # V0.6  the settings the run was tracked with
+  timing.json             # V1.0  wall-clock and processor time; differs every run
   run_summary.json        # V0.2  what the simulator produced, and the sensors' setup
 ```
 
@@ -363,6 +365,22 @@ one per line of a file ([ADR-005](design-decisions.md), [ADR-024](design-decisio
 
 `run_summary.json` is still read from the run directory: it describes the sensors'
 setup, which is configuration, not a stream.
+
+### 6.8 Timing -- `timing.json` (V1.0)
+
+Written by the tracker beside `tracks.jsonl`. **The one output file that differs on
+every run**, and kept apart for that reason: `tracks.jsonl`, `run.log` and
+`metrics.json` reproduce exactly from a seed, and none of them carries a wall-clock
+figure (section 4).
+
+| Field | Contents |
+|---|---|
+| `scans` | Update cycles timed |
+| `cycle_us` | `{mean, median, p95, max}` of one update cycle's wall-clock time, microseconds. Percentiles by nearest rank |
+| `wall_s` | Wall-clock seconds from the first read to the end of the stream, reading, parsing, writing and any wait for a socket included |
+| `simulated_s` | Simulation time covered: last scan's `t_s` minus the first's |
+| `process_cpu_s` | Processor seconds the process used over the same span; `null` when the platform cannot report it |
+| `real_time_core_share` | `process_cpu_s / simulated_s`: the share of one core needed to keep up in real time; `null` when either is unknown |
 
 ## 7. Worked example
 

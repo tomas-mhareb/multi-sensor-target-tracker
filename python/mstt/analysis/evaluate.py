@@ -48,6 +48,34 @@ def _continuity_lines(metrics: RunMetrics) -> list[str]:
     ]
 
 
+def _association_lines(metrics: RunMetrics) -> list[str]:
+    """Section 17's latency, missed targets and association rates (V1.0)."""
+    a = metrics.association
+    if a.mean_time_to_confirm_s is None:
+        latency = "none: no target was ever confirmed by its own track"
+    else:
+        latency = (
+            f"{a.mean_time_to_confirm_s:.2f} s mean, {a.max_time_to_confirm_s:.2f} s worst "
+            "— first detection to its own confirmed track"
+        )
+    if a.false_alarms_associated_fraction is None:
+        clutter = "no false alarms in this run"
+    else:
+        clutter = (
+            f"{a.false_alarms_associated_fraction:.2%} of {a.false_alarms} taken by a "
+            "confirmed track"
+        )
+    return [
+        "association (section 17) — from the evaluation key, so simulation only",
+        f"  to confirm    : {latency}",
+        f"  missed        : {a.missed_targets} of {len(a.targets)} targets never confirmed "
+        "by their own track",
+        f"  associated    : {a.associated_fraction:.2%} of {a.detections} target detections "
+        f"by a confirmed track, {a.correctly_associated_fraction:.2%} by the right one",
+        f"  false alarms  : {clutter}",
+    ]
+
+
 def _consistency_lines(block, label: str = "") -> list[str]:
     prefix = f"  {label}" if label else ""
     indent = "    " if label else "  "
@@ -94,6 +122,8 @@ def format_report(metrics: RunMetrics) -> str:
         "an estimate from a scored track",
         "",
         *_continuity_lines(metrics),
+        "",
+        *_association_lines(metrics),
         "",
         "accuracy (SYS-005)",
         f"  measurements  : position RMSE {metrics.baseline.position_rmse_m:.4f} m, "

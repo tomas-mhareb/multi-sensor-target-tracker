@@ -15,6 +15,7 @@ add_executable(mstt_unit_tests
     unit/test_udp_receiver.cpp
     unit/test_multi_target_tracker.cpp
     unit/test_radar_measurement_model.cpp
+    unit/test_run_timing.cpp
     unit/test_track_lifecycle.cpp)
 
 target_link_libraries(mstt_unit_tests PRIVATE
@@ -22,6 +23,9 @@ target_link_libraries(mstt_unit_tests PRIVATE
     mstt::logging
     mstt::sensors
     mstt::tracking
+    # Tests only, to read back the JSON the engine writes (test_run_timing.cpp); the
+    # engine's own libraries keep it PRIVATE.
+    nlohmann_json::nlohmann_json
     GTest::gtest_main)
 
 # tests/ is on the include path so that unit tests can include "support/CsvTable.hpp".
