@@ -228,6 +228,32 @@ To run all eight and score them:
 for s in B_single_noisy C_multi_target D_crossing E_missed_detections F_false_alarms G_single_clean H_manoeuvring I_radar_camera; do .venv/bin/python -m mstt.sim.run --scenario "config/scenarios/$s.yaml" && ./build/apps/tracker --run "data/runs/$s" && .venv/bin/python -m mstt.analysis.evaluate --run "data/runs/$s"; done
 ```
 
+### Over UDP (V0.9)
+
+The tracker can take its measurements from a loopback UDP socket instead of the file
+(ADR-005, ADR-024). Start the tracker first, on port 0 to let the system pick:
+
+```bash
+./build/apps/tracker --run data/runs/I_radar_camera --udp 0 --out /tmp/udp_tracks.jsonl
+```
+
+It prints `listening on udp 127.0.0.1:<port>`. In a second terminal, replay the run to
+that port, here at twenty times real time:
+
+```bash
+python -m mstt.io.udp_sender --run data/runs/I_radar_camera --port <port> --speed 20
+```
+
+The tracker stops at the end-of-stream datagram and prints a `udp` line counting late,
+malformed and lost datagrams. Lost datagrams mean the tracker could not keep up: lower
+`--speed`. A sanitizer build needs about 4x on F (ADR-024). Linux caps the receive
+buffer at `net.core.rmem_max`; `--udp-receive-buffer` reproduces a small buffer on
+macOS, which grants the default 4 MiB. To check that the tracks match file replay exactly:
+
+```bash
+scripts/udp_replay.sh build/apps/tracker data/runs/I_radar_camera
+```
+
 ### Choosing a plot
 
 There are three plotting tools, for three different stages. Only one of them works on
@@ -422,10 +448,10 @@ git show v<X.Y.Z>:CMakeLists.txt | grep VERSION && git show v<X.Y.Z>:python/pypr
 
 ### Current status
 
-**Running and green since 2026-12-13.** At V0.8.1, five jobs pass on ubuntu-26.04:
-696 Python cases; 205 C++ cases plus all seven trackable scenarios end to end, once
-as a release build and once under the sanitizers; clang-tidy with no findings; and
-the Docker image running all of it again. The table at the end of this section lists
+**Running and green since 2026-12-13.** At V0.9, five jobs pass on ubuntu-26.04:
+958 Python cases; 241 C++ cases plus all eight trackable scenarios end to end and
+three of them over UDP, once as a release build and once under the sanitizers;
+clang-tidy with no findings; and the Docker image running all of it again. The table at the end of this section lists
 what each job runs.
 
 Three faults preceded that, in sequence, and the third is the instructive one:
@@ -500,10 +526,10 @@ gh run watch
 | Job | Steps |
 |---|---|
 | **Python lint and unit tests** | `ruff check`, `ruff format --check`, `pytest`, simulator smoke test |
-| **C++ build and unit tests (release)** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then `scripts/end_to_end.sh`: all eight trackable scenarios simulated, tracked, and scored |
+| **C++ build and unit tests (release)** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then `scripts/end_to_end.sh`: all eight trackable scenarios simulated, tracked, and scored, and G, F and I replayed over UDP and compared byte for byte with file replay |
 | **C++ build and unit tests (sanitizers)** | The same steps on a Debug build with ASan, UBSan, and leak detection (V0.8.1) |
 | **C++ static analysis (clang-tidy)** | clang-tidy 21.1.1 over every C++ source; any finding fails (V0.8.1) |
-| **Docker image builds and passes** | Builds `docker/Dockerfile` and runs its default command: both test suites and all seven scenarios (V0.8.1) |
+| **Docker image builds and passes** | Builds `docker/Dockerfile` and runs its default command: both test suites, all eight scenarios and the three UDP replays |
 
 The scorer exits non-zero when SYS-006 fails, so a filter that becomes dishonest about
 its own uncertainty fails the build.

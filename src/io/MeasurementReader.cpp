@@ -4,6 +4,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "MeasurementJson.hpp"
+
 namespace mstt::io {
 namespace {
 
@@ -46,52 +48,11 @@ std::optional<Measurement> MeasurementReader::next() {
             throw std::runtime_error(where(path_, line_number_) + "invalid JSON: " + error.what());
         }
 
-        for (const char* field :
-             {"meas_id", "t_s", "sensor_id", "sensor_type", "frame", "values", "covariance"}) {
-            if (!record.contains(field)) {
-                throw std::runtime_error(where(path_, line_number_) + "missing field '" + field +
-                                         "'");
-            }
-        }
-
         Measurement measurement;
-        measurement.meas_id = record.at("meas_id").get<long long>();
-        measurement.t_s = record.at("t_s").get<double>();
-        measurement.sensor_id = record.at("sensor_id").get<std::string>();
-        measurement.sensor_type = record.at("sensor_type").get<std::string>();
-        measurement.frame = record.at("frame").get<std::string>();
-
-        // The names are read in the order they appear and checked against the
-        // model's expectation by the measurement model, not inferred here.
-        const nlohmann::ordered_json& values = record.at("values");
-        if (!values.is_object() || values.empty()) {
-            throw std::runtime_error(where(path_, line_number_) +
-                                     "'values' must be a non-empty object");
-        }
-        for (const auto& [name, value] : values.items()) {
-            measurement.value_names.push_back(name);
-            measurement.values.push_back(value.get<double>());
-        }
-
-        const nlohmann::ordered_json& covariance = record.at("covariance");
-        const auto dim = measurement.values.size();
-        if (!covariance.is_array() || covariance.size() != dim) {
-            throw std::runtime_error(where(path_, line_number_) + "'covariance' must have " +
-                                     std::to_string(dim) + " rows to match " + std::to_string(dim) +
-                                     " value(s)");
-        }
-        measurement.covariance.resize(static_cast<Eigen::Index>(dim),
-                                      static_cast<Eigen::Index>(dim));
-        for (std::size_t i = 0; i < dim; ++i) {
-            if (!covariance[i].is_array() || covariance[i].size() != dim) {
-                throw std::runtime_error(where(path_, line_number_) + "'covariance' row " +
-                                         std::to_string(i) + " must have " + std::to_string(dim) +
-                                         " entries");
-            }
-            for (std::size_t j = 0; j < dim; ++j) {
-                measurement.covariance(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) =
-                    covariance[i][j].get<double>();
-            }
+        try {
+            measurement = detail::measurement_from_json(record);
+        } catch (const std::runtime_error& error) {
+            throw std::runtime_error(where(path_, line_number_) + error.what());
         }
 
         if (seen_any_ && measurement.t_s < previous_t_s_) {
@@ -109,5 +70,56 @@ std::optional<Measurement> MeasurementReader::next() {
 
     return std::nullopt;
 }
+
+namespace detail {
+
+Measurement measurement_from_json(const nlohmann::ordered_json& record) {
+    for (const char* field :
+         {"meas_id", "t_s", "sensor_id", "sensor_type", "frame", "values", "covariance"}) {
+        if (!record.contains(field)) {
+            throw std::runtime_error(std::string("missing field '") + field + "'");
+        }
+    }
+
+    Measurement measurement;
+    measurement.meas_id = record.at("meas_id").get<long long>();
+    measurement.t_s = record.at("t_s").get<double>();
+    measurement.sensor_id = record.at("sensor_id").get<std::string>();
+    measurement.sensor_type = record.at("sensor_type").get<std::string>();
+    measurement.frame = record.at("frame").get<std::string>();
+
+    // The names are read in the order they appear and checked against the
+    // model's expectation by the measurement model, not inferred here.
+    const nlohmann::ordered_json& values = record.at("values");
+    if (!values.is_object() || values.empty()) {
+        throw std::runtime_error("'values' must be a non-empty object");
+    }
+    for (const auto& [name, value] : values.items()) {
+        measurement.value_names.push_back(name);
+        measurement.values.push_back(value.get<double>());
+    }
+
+    const nlohmann::ordered_json& covariance = record.at("covariance");
+    const auto dim = measurement.values.size();
+    if (!covariance.is_array() || covariance.size() != dim) {
+        throw std::runtime_error("'covariance' must have " + std::to_string(dim) +
+                                 " rows to match " + std::to_string(dim) + " value(s)");
+    }
+    measurement.covariance.resize(static_cast<Eigen::Index>(dim), static_cast<Eigen::Index>(dim));
+    for (std::size_t i = 0; i < dim; ++i) {
+        if (!covariance[i].is_array() || covariance[i].size() != dim) {
+            throw std::runtime_error("'covariance' row " + std::to_string(i) + " must have " +
+                                     std::to_string(dim) + " entries");
+        }
+        for (std::size_t j = 0; j < dim; ++j) {
+            measurement.covariance(static_cast<Eigen::Index>(i), static_cast<Eigen::Index>(j)) =
+                covariance[i][j].get<double>();
+        }
+    }
+
+    return measurement;
+}
+
+} // namespace detail
 
 } // namespace mstt::io
