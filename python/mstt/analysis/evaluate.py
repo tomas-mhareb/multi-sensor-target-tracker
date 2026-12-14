@@ -23,7 +23,12 @@ import argparse
 import json
 from pathlib import Path
 
-from mstt.analysis.metrics import DEFAULT_SETTLING_S, RunMetrics, evaluate_run
+from mstt.analysis.metrics import (
+    DEFAULT_SETTLING_S,
+    MIN_SAMPLES_FOR_NORMAL_APPROXIMATION,
+    RunMetrics,
+    evaluate_run,
+)
 
 
 def _continuity_lines(metrics: RunMetrics) -> list[str]:
@@ -159,6 +164,11 @@ def format_report(metrics: RunMetrics) -> str:
             f"[{lower:.3f}, {upper:.3f}]  {estimation.verdict.upper()} "
             f"({estimation.samples} samples)"
         )
+    for phase, samples in metrics.unscored_phases.items():
+        lines.append(
+            f"  {phase:<12}: NOT SCORED — {samples} samples, "
+            f"{MIN_SAMPLES_FOR_NORMAL_APPROXIMATION} needed"
+        )
 
     return "\n".join(lines)
 
@@ -198,7 +208,9 @@ def main(argv: list[str] | None = None) -> int:
     failures = []
     if not metrics.meets_sys_006:
         failures.append("SYS-006")
-    if args.require_sys_014 and not all(e.is_consistent for e in metrics.estimation):
+    # A phase too short to score has not passed: it could not be checked.
+    sys_014_holds = not metrics.unscored_phases and all(e.is_consistent for e in metrics.estimation)
+    if args.require_sys_014 and not sys_014_holds:
         failures.append("SYS-014")
 
     if failures:

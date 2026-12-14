@@ -126,17 +126,19 @@ directories, virtual environments, run output, and every secret pattern from
 
 ## 2. Run the tests
 
-Python — 696 tests, about 7 seconds:
+Python, about 20 seconds on DEV-1:
 
 ```bash
 .venv/bin/python -m pytest python/tests -q
 ```
 
-C++ — 205 tests, about 3 seconds:
+C++, a few seconds:
 
 ```bash
 ctest --test-dir build --output-on-failure
 ```
+
+The current counts are kept in one place, the README's Testing section.
 
 Lint and formatting, both of which CI enforces:
 
@@ -296,29 +298,64 @@ and re-scoring them would turn them into development clips (ADR-025).
 
 ### Choosing a plot
 
-There are three plotting tools, for three different stages. Only one of them works on
-a run that has been tracked, which is why the other two are easy to overlook.
+There are four plotting tools. `plot_truth` and `plot_run` need only the simulator's
+output; `plot_tracks` and the dashboard need `tracks.jsonl`, so the tracker must have
+run first.
 
 | Command | Shows | Use it when |
 |---|---|---|
-| `python -m mstt.viz.plot_truth --run <dir>` | Ground truth, one colour per target, sensors marked | The targets themselves are the subject. The only readable option for a many-target scenario such as `C_multi_target` |
-| `python -m mstt.viz.plot_run --run <dir>` | Truth with measurements and false alarms overlaid, plus a zoom inset | Checking the **sensor** model: how noisy the detections are, where the radar missed, how much clutter there is. Works on scenarios that cannot yet be tracked, such as `B`, `E` and `F` |
-| `python -m mstt.viz.plot_tracks --run <dir>` | Three panels: trajectory, position error against the filter's own 1σ, and NIS against time | Checking the **filter**. Requires `tracks.jsonl`, so only after the tracker has run |
-
-So for the two trackable scenarios:
+| `python -m mstt.viz.plot_truth --run <dir>` | Ground truth, one colour per target, sensors marked | The targets themselves are the subject |
+| `python -m mstt.viz.plot_run --run <dir>` | Truth with measurements and false alarms overlaid, plus a zoom inset | Checking the **sensor** model: how noisy the detections are, where the radar missed, how much clutter there is |
+| `python -m mstt.viz.plot_tracks --run <dir>` | Three panels: trajectory, position error against the filter's own 1σ, and NIS against time | Checking the **filter**, over the whole run at once |
+| `python -m mstt.viz.dashboard --run <dir>` | An animation and a still: truth, detections, camera lines of sight, every track with its ID, velocity arrow and 95% covariance ellipse, plus a zoom that follows one target (V1.0) | **Showing** a run, or watching how tracks are born, held and deleted |
 
 ```bash
 .venv/bin/python -m mstt.viz.plot_tracks --run data/runs/H_manoeuvring
 ```
 
-And for a scenario the tracker cannot handle yet:
+#### The dashboard (V1.0)
 
 ```bash
-.venv/bin/python -m mstt.sim.run --scenario config/scenarios/F_false_alarms.yaml && .venv/bin/python -m mstt.viz.plot_run --run data/runs/F_false_alarms
+.venv/bin/python -m mstt.viz.dashboard --run data/runs/C_multi_target
+```
+
+Writes `dashboard.gif` and `dashboard.png` into the run directory; about a minute for
+a 60-second run. By default the GIF plays at 5× real time, 10 frames a second, so
+each frame covers 0.5 s of the run. `--speed`, `--fps`, `--start`, `--end` and
+`--still-at` change that, `--follow N` zooms on target `N`, and `--no-gif` writes the
+still alone in a few seconds.
+
+What it draws, and what it deliberately does not:
+
+- **The ellipse is a 95% region, drawn to scale.** Not "2σ", which in two dimensions
+  holds only 86.5%. In the scene panel a confirmed track's ellipse is a few pixels
+  across, which is the truth about the filter, so the zoom panel shows it instead.
+- **Every detection looks the same.** The dashboard does not read the evaluation key,
+  so false alarms are not marked: it shows what the tracker was given.
+- **The scene includes every detection,** so in `F_false_alarms` it spans the radar's
+  whole coverage and the tentative tracks that clutter starts there are in view.
+- **A camera detection is a line,** from the camera along the bearing its pixel column
+  implies: a column fixes a direction, never a range.
+- **The zoom caption** names the confirmed track nearest the followed target, its
+  error, and whether the truth lies inside its ellipse. A perfectly consistent filter
+  would say "inside" 95% of the time. Measured on the default runs, over confirmed
+  estimates after 5 s: **98-99%** in G, C, F and I, where the filter is underconfident
+  in straight flight (mean NEES 1.87 in G, against 4.0), and **85%** in H, where it is
+  overconfident in turns -- SYS-014's finding, visible frame by frame. Consecutive
+  frames are correlated, so these describe the picture; SYS-014's NEES is the test.
+
+The figures in the README are regenerated with:
+
+```bash
+.venv/bin/python -m mstt.viz.dashboard --run data/runs/C_multi_target --gif docs/figures/v1.0-dashboard.gif --still data/runs/C_multi_target/dashboard.png
 ```
 
 ```bash
-.venv/bin/python -m mstt.sim.run --scenario config/scenarios/C_multi_target.yaml && .venv/bin/python -m mstt.viz.plot_truth --run data/runs/C_multi_target
+.venv/bin/python -m mstt.viz.dashboard --run data/runs/I_radar_camera --no-gif --still docs/figures/v1.0-dashboard-fusion.png --still-at 30
+```
+
+```bash
+.venv/bin/python -m mstt.viz.dashboard --run data/runs/F_false_alarms --no-gif --still docs/figures/v1.0-dashboard-clutter.png --still-at 30
 ```
 
 ### What each run directory contains
@@ -332,10 +369,12 @@ And for a scenario the tracker cannot handle yet:
 | `tracks.jsonl` | tracker (C++) | State estimates, covariances, and each track's lifecycle status |
 | `tracker_config.json` | tracker (C++) | How the run was tracked. Read by the evaluator |
 | `run.log` | tracker (C++) | Structured log: why each track was confirmed or deleted |
-| `metrics.json` | evaluator | RMSE, NIS, NEES, and SYS-012's continuity and false tracks (V0.8) |
+| `metrics.json` | evaluator | RMSE, NIS, NEES, SYS-012's continuity and false tracks (V0.8), and SYS-016's time to confirm, missed targets and association (V1.0) |
+| `timing.json` | tracker (C++) | Cycle time and processor use. **Differs every run**; quote it for DEV-1 only (V1.0) |
 | `tracks.png` | `plot_tracks` | Trajectory, position error, NIS against time |
 | `run.png` | `plot_run` | Truth with measurements and clutter overlaid |
 | `truth.png` | `plot_truth` | Ground truth alone, one colour per target |
+| `dashboard.gif`, `dashboard.png` | `dashboard` | The animated run and one frame of it (V1.0) |
 
 `data/` is git-ignored. Everything in it is reproducible from `config/`.
 
@@ -344,6 +383,26 @@ And for a scenario the tracker cannot handle yet:
 ## 4. Reproduce the measured results
 
 Every number in [`test-results.md`](test-results.md) comes from these commands.
+
+### The V1.0 benchmark
+
+All eight trackable scenarios at seeds 1-20, generated, tracked and scored; about
+six minutes on DEV-1. It prints three markdown tables (accuracy, tracking, timing)
+that the docs paste as they are, and writes every run's record:
+
+```bash
+.venv/bin/python -m mstt.analysis.benchmark --seeds 1-20 --out data/runs/benchmark/benchmark.json --plot docs/figures/v1.0-benchmark.png
+```
+
+To re-print the tables or redraw the figure from that file without running anything:
+
+```bash
+.venv/bin/python -m mstt.analysis.benchmark --from data/runs/benchmark/benchmark.json --plot docs/figures/v1.0-benchmark.png
+```
+
+It exits non-zero if any run failed; failed runs are counted in the table, not
+dropped. Build the release tracker first: the timing columns are only meaningful
+from it, and only on DEV-1.
 
 ### The headline accuracy and consistency figures
 
@@ -488,9 +547,10 @@ git show v<X.Y.Z>:CMakeLists.txt | grep VERSION && git show v<X.Y.Z>:python/pypr
 
 ### Current status
 
-**Running and green since 2026-12-13.** At V0.10 (run 49211584204), five jobs pass on
-ubuntu-26.04: 1011 Python cases, with the 7 that need the compiled tracker skipped
-there and run in the Docker job, which passes all 1018; 241 C++ cases plus all eight trackable scenarios end to end and
+**Running and green since 2026-12-13.** Latest: run 49228755981 on
+`feature/v1.0-metrics` at `e26d577`, 2026-12-14. Five jobs pass on ubuntu-26.04:
+1119 Python cases, with the 7 that need the compiled tracker skipped there and run in
+the Docker job, which passes all 1126; 249 C++ cases plus all eight trackable scenarios end to end and
 three of them over UDP, once as a release build and once under the sanitizers;
 clang-tidy with no findings; and the Docker image running all of it again. The table at the end of this section lists
 what each job runs.

@@ -443,6 +443,24 @@ def consistency_metrics(
     )
 
 
+class TooFewSamplesError(ValueError):
+    """A phase has too few NEES samples for the interval on its mean to mean anything.
+
+    Its own type so that :func:`evaluate_run` can record the phase as unscored and
+    score the rest of the run, while any other ValueError -- files from different runs,
+    an unknown phase -- still stops it.
+    """
+
+    def __init__(self, phase: str, samples: int) -> None:
+        super().__init__(
+            f"phase {phase!r} has only {samples} sample(s); at least "
+            f"{MIN_SAMPLES_FOR_NORMAL_APPROXIMATION} are needed for the interval on "
+            f"the mean to be meaningful"
+        )
+        self.phase = phase
+        self.samples = samples
+
+
 @dataclass(frozen=True)
 class EstimationConsistency:
     """How honest the filter's covariance is about its own *estimate* (NEES).
@@ -562,11 +580,7 @@ def estimation_consistency(
 
     count = len(samples)
     if count < MIN_SAMPLES_FOR_NORMAL_APPROXIMATION:
-        raise ValueError(
-            f"phase {phase!r} has only {count} sample(s); at least "
-            f"{MIN_SAMPLES_FOR_NORMAL_APPROXIMATION} are needed for the interval on "
-            f"the mean to be meaningful"
-        )
+        raise TooFewSamplesError(phase, count)
 
     mean_nees = float(np.mean(samples))
     standard_error = math.sqrt(2.0 * NEES_DOF / count)
@@ -777,7 +791,14 @@ class RunMetrics:
     does."""
     estimation: tuple[EstimationConsistency, ...]
     """NEES by phase: ``all`` always, plus ``straight`` and ``manoeuvring`` when the
-    run contains a manoeuvre."""
+    run contains a manoeuvre -- each only if it has enough samples."""
+    unscored_phases: dict[str, int]
+    """Phases with too few samples to score, and how many they had (V1.0).
+
+    A track broken mid-turn leaves the turn with few scored samples, since the
+    assignment scores one track per target. Until V1.0 that aborted the whole
+    evaluation, and with it the RMSE and the continuity figures that record the break;
+    now the phase is named here and everything else is scored."""
     baseline: MeasurementBaseline
     improvement_factor: float
     """Baseline position RMSE divided by the filter's steady-state position RMSE.
@@ -847,17 +868,22 @@ def evaluate_run(
 
     intervals = read_manoeuvre_intervals(run_dir)
     phases = [PHASE_ALL] + ([PHASE_STRAIGHT, PHASE_MANOEUVRING] if intervals else [])
-    estimation = tuple(
-        estimation_consistency(
-            estimates,
-            truth,
-            assignment,
-            since_s=settling_s,
-            phase=phase,
-            manoeuvre_intervals=intervals,
-        )
-        for phase in phases
-    )
+    scored, unscored_phases = [], {}
+    for phase in phases:
+        try:
+            scored.append(
+                estimation_consistency(
+                    estimates,
+                    truth,
+                    assignment,
+                    since_s=settling_s,
+                    phase=phase,
+                    manoeuvre_intervals=intervals,
+                )
+            )
+        except TooFewSamplesError as error:
+            unscored_phases[error.phase] = error.samples
+    estimation = tuple(scored)
 
     key = read_measurement_truth_csv(run_dir / "measurement_truth.csv")
     continuity = continuity_metrics(estimates, key)
@@ -902,6 +928,7 @@ def evaluate_run(
         },
         tracker_config=tracker_config,
         estimation=estimation,
+        unscored_phases=unscored_phases,
         baseline=baseline,
         improvement_factor=baseline.position_rmse_m / steady_state.position_rmse_m,
     )
