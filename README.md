@@ -9,14 +9,15 @@ software-in-the-loop environments are actually built — the software under test
 program, the simulation environment is separate infrastructure. See
 [ADR-006](docs/design-decisions.md).
 
-> **Status: V0.9.** The simulator, radar model, and Kalman filter work end to end,
+> **Status: V0.10.** The simulator, radar model, and Kalman filter work end to end,
 > track several targets at once with gated global nearest-neighbour association,
-> confirm and delete tracks, and report track continuity and false-track count. New
-> at V0.9: **a second sensor.** A simulated camera reports pixel columns, an extended
-> update fuses them into the radar's tracks, and over 40 paired seeds the camera cuts
-> position error to **0.743 ± 0.012** of radar-only, better on every seed (SYS-011).
-> The tracker can also take its input over a loopback UDP socket, with tracks
-> byte-identical to file replay. Detection on recorded video is V0.10. Every
+> confirm and delete tracks, and report track continuity and false-track count. A
+> simulated camera's pixel columns are fused into the radar's tracks, cutting position
+> error to **0.743 ± 0.012** of radar-only over 40 paired seeds (SYS-011, V0.9). New at
+> V0.10: **real footage.** A per-frame detector finds drones against sky in recorded
+> civilian video; on clips it was never tuned on it detects **91.5%** of labelled
+> frames at **0.72** false alarms a frame, and its column jitter is **0.284 ± 0.016
+> px** (SYS-015). Detection only: the footage has no radar to start a track. Every
 > performance figure below was measured; nothing is projected.
 
 ## Scope
@@ -109,6 +110,31 @@ degrees here; the study reports both sensors' axes. The filter's claimed uncerta
 follows every change, 14% above the measured error in each direction: the same
 underconfidence it has without the camera. Reproduce with
 `python -m mstt.analysis.fusion_study --seeds 1-40`.
+
+### Detection on recorded footage (SYS-015)
+
+114 visible-light clips of the Svanström Drone Detection Dataset (CC0), split by
+block before scoring: clips 001-057 to develop on, 058-114 held out. The clutter
+limit was chosen on the development clips by a rule written first -- the loosest
+setting at no more than one false alarm a frame -- frozen, and the held-out clips
+scored once.
+
+| `max_clutter` 2.5 | Development | Held out |
+|---|---|---|
+| Labelled frames with the drone detected | 58.0% | 91.5% |
+| False alarms per frame | 0.59 | 0.72 |
+| Column jitter (2nd differences) | 0.279 ± 0.022 px | 0.284 ± 0.016 px |
+
+![Detection rate against false alarms per frame, development and held-out clips](docs/figures/v0.10-detector-curve.png)
+
+The column jitter reproduces on unseen clips; the detection rate does not, and is not
+claimed as one number. Per clip it is bimodal: a drone against sky is found, and one
+against trees is blanked along with the clutter -- in a single frame a drone and a
+twig look alike ([ADR-025](docs/design-decisions.md)). The jitter is measured from the
+detector's own output, never from the hand-drawn boxes, and is frame-to-frame noise
+only: a lower bound on the error against the drone's true centre. Reproduce with
+`scripts/fetch_footage.sh`, then the commands in the
+[runbook](docs/runbook.md).
 
 ### The target that changed identity
 
