@@ -448,10 +448,10 @@ git show v<X.Y.Z>:CMakeLists.txt | grep VERSION && git show v<X.Y.Z>:python/pypr
 
 ### Current status
 
-**Running and green since 2026-12-13.** At V0.8.1, five jobs pass on ubuntu-26.04:
-696 Python cases; 205 C++ cases plus all seven trackable scenarios end to end, once
-as a release build and once under the sanitizers; clang-tidy with no findings; and
-the Docker image running all of it again. The table at the end of this section lists
+**Running and green since 2026-12-13.** At V0.9, five jobs pass on ubuntu-26.04:
+958 Python cases; 241 C++ cases plus all eight trackable scenarios end to end and
+three of them over UDP, once as a release build and once under the sanitizers;
+clang-tidy with no findings; and the Docker image running all of it again. The table at the end of this section lists
 what each job runs.
 
 Three faults preceded that, in sequence, and the third is the instructive one:
@@ -529,7 +529,7 @@ gh run watch
 | **C++ build and unit tests (release)** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then `scripts/end_to_end.sh`: all eight trackable scenarios simulated, tracked, and scored, and G, F and I replayed over UDP and compared byte for byte with file replay |
 | **C++ build and unit tests (sanitizers)** | The same steps on a Debug build with ASan, UBSan, and leak detection (V0.8.1) |
 | **C++ static analysis (clang-tidy)** | clang-tidy 21.1.1 over every C++ source; any finding fails (V0.8.1) |
-| **Docker image builds and passes** | Builds `docker/Dockerfile` and runs its default command: both test suites and all seven scenarios (V0.8.1) |
+| **Docker image builds and passes** | Builds `docker/Dockerfile` and runs its default command: both test suites, all eight scenarios and the three UDP replays |
 
 The scorer exits non-zero when SYS-006 fails, so a filter that becomes dishonest about
 its own uncertainty fails the build.

@@ -9,16 +9,15 @@ software-in-the-loop environments are actually built — the software under test
 program, the simulation environment is separate infrastructure. See
 [ADR-006](docs/design-decisions.md).
 
-> **Status: V0.8.1.** The simulator, radar model, and a linear Kalman filter work end to
-> end, tuned against a manoeuvring target, track several targets at once with gated
-> global nearest-neighbour association, confirm and delete tracks, and keep a target's
-> identity when a fresh track would once have outbid a mature one. New at V0.8: every
-> run reports **track continuity and false-track count**, and on that evidence the
-> gate was tightened. V0.8.1 changes no behaviour: CI now also runs every test and
-> scenario under AddressSanitizer and UndefinedBehaviorSanitizer, runs clang-tidy over
-> every C++ file, and builds a GCC Docker image that runs it all. The camera and sensor
-> fusion are not implemented. Every performance figure below was measured; nothing is
-> projected.
+> **Status: V0.9.** The simulator, radar model, and Kalman filter work end to end,
+> track several targets at once with gated global nearest-neighbour association,
+> confirm and delete tracks, and report track continuity and false-track count. New
+> at V0.9: **a second sensor.** A simulated camera reports pixel columns, an extended
+> update fuses them into the radar's tracks, and over 40 paired seeds the camera cuts
+> position error to **0.743 ± 0.012** of radar-only, better on every seed (SYS-011).
+> The tracker can also take its input over a loopback UDP socket, with tracks
+> byte-identical to file replay. Detection on recorded video is V0.10. Every
+> performance figure below was measured; nothing is projected.
 
 ## Scope
 
@@ -47,13 +46,17 @@ scenario YAML  →  simulator (Python)  →  measurements.jsonl  →  tracker (C
 | Scoring a cluttered run: clutter-aware baseline, gate-aware NIS | 0.6 | Working |
 | Association cost priced by each pair's own uncertainty, `nis + ln\|S\|` | 0.7 | Working |
 | Track continuity and false-track count, from measurement provenance | 0.8 | Working (simulation only) |
-| Bearing-only camera, EKF, sensor fusion | 0.9 | Not started |
+| Pinhole camera reporting pixel columns; extended Kalman update | 0.9 | Working |
+| Radar + camera fusion, scored per sensor | 0.9 | Working (SYS-011 met) |
+| Loopback UDP transport, tracks identical to file replay | 0.9 | Working |
+| Detection on recorded civilian video, scored in pixels | 0.10 | Planned |
 
 ## Measured results
 
-All seven trackable scenarios, `q = 0.5 m²/s³`, gate 0.999, lifecycle 3/5/4, 5 s
-settling window, measured on DEV-1. Method and every intermediate number in
-[`docs/test-results.md`](docs/test-results.md).
+The seven radar-only scenarios, `q = 0.5 m²/s³`, gate 0.999, lifecycle 3/5/4, 5 s
+settling window, measured on DEV-1. V0.9 left them unchanged: `tracks.jsonl` and
+`run.log` byte-identical on all seven before and after the camera was added. Method
+and every intermediate number in [`docs/test-results.md`](docs/test-results.md).
 
 | | `G_single_clean` | `H_manoeuvring` | `D_crossing` | `C_multi_target` | `B_single_noisy` | `E_missed_det.` | `F_false_alarms` |
 |---|---|---|---|---|---|---|---|
@@ -85,6 +88,27 @@ mechanism being measured. At the textbook gate of 0.99 a perfect filter reports
 1.9070; at the shipped 0.999 it reports 1.9862. SYS-006 was being judged against 2.0
 until V0.6; the correction is derived and verified three ways in
 [`docs/test-results.md`](docs/test-results.md).
+
+### What the camera adds (SYS-011)
+
+`G_single_clean` (radar only) against `I_radar_camera` (the same radar, drawing the
+identical random stream, plus a camera), 40 paired seeds, mean ± standard error:
+
+| | Radar only | Radar + camera | Ratio | Better on |
+|---|---|---|---|---|
+| Position RMSE | 1.795 ± 0.029 m | 1.328 ± 0.021 m | 0.743 ± 0.012 | 40 of 40 |
+| Across the camera's line of sight | 0.955 ± 0.021 m | 0.367 ± 0.004 m | 0.392 ± 0.010 | 40 of 40 |
+| Along the camera's line of sight | 1.516 ± 0.028 m | 1.276 ± 0.022 m | 0.845 ± 0.011 | 39 of 40 |
+
+![Per-seed ratio of RMSE with the camera to RMSE without](docs/figures/v0.9-fusion-study.png)
+
+A camera measures direction and no range, so its gain is concentrated across its own
+line of sight. The expectation written before measuring -- a large gain across the
+*radar's* line of sight -- was wrong, because the two lines of sight cross at 40 to 86
+degrees here; the study reports both sensors' axes. The filter's claimed uncertainty
+follows every change, 14% above the measured error in each direction: the same
+underconfidence it has without the camera. Reproduce with
+`python -m mstt.analysis.fusion_study --seeds 1-40`.
 
 ### The target that changed identity
 
@@ -269,10 +293,11 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 
 ## Testing
 
-901 tests: 696 Python, 205 C++, passing on both macOS and Ubuntu. On every pull
+1199 tests: 958 Python, 241 C++, passing on both macOS and Ubuntu. On every pull
 request CI also runs the C++ tests and all eight scenarios under AddressSanitizer,
-UndefinedBehaviorSanitizer and LeakSanitizer, runs clang-tidy with any finding fatal,
-and builds and runs the Docker image ([ADR-021](docs/design-decisions.md)). The
+UndefinedBehaviorSanitizer and LeakSanitizer, replays three of them over UDP and
+compares the tracks byte for byte, runs clang-tidy with any finding fatal, and builds
+and runs the Docker image ([ADR-021](docs/design-decisions.md)). The
 sanitizers and clang-tidy were each shown a planted defect before their clean results
 were believed. Timing figures in
 this README were measured on DEV-1 (macOS, Intel i7-8559U) and only there — the CI
