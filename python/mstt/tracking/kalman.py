@@ -488,7 +488,56 @@ class KalmanFilter:
                 f"got {measurement_covariance.shape}"
             )
 
-        innovation = measurement - measurement_matrix @ self._state
+        return self.update_with_innovation(
+            measurement - measurement_matrix @ self._state,
+            measurement_matrix,
+            measurement_covariance,
+        )
+
+    def update_with_innovation(
+        self,
+        innovation: np.ndarray,
+        measurement_matrix: np.ndarray,
+        measurement_covariance: np.ndarray,
+    ) -> UpdateReport:
+        """Fold in a measurement whose innovation the caller has already formed.
+
+        This is the update both filters share. The linear filter's innovation is
+        ``z - H x``; the extended filter's (V0.9) is ``z - h(x)`` with ``H`` the
+        Jacobian of ``h`` at the prediction, and for an angle it must also be wrapped,
+        which only the measurement model knows to do. Everything after the innovation
+        -- gain, state, Joseph-form covariance -- is identical, so it is written once.
+        :meth:`update` is this method with ``nu = z - H x``, which is what makes an
+        extended update with a linear model reproduce the linear one exactly rather
+        than within a tolerance.
+
+        Args:
+            innovation: The ``(m,)`` innovation ``nu``.
+            measurement_matrix: The ``(m, 4)`` matrix ``H``, or for a nonlinear model
+                its Jacobian evaluated at the predicted state.
+            measurement_covariance: The ``(m, m)`` sensor covariance ``R``.
+
+        Raises:
+            ValueError: On any shape mismatch, as for :meth:`update`.
+        """
+        innovation = np.asarray(innovation, dtype=np.float64)
+        measurement_matrix = np.asarray(measurement_matrix, dtype=np.float64)
+        measurement_covariance = np.asarray(measurement_covariance, dtype=np.float64)
+
+        if measurement_matrix.ndim != 2 or measurement_matrix.shape[1] != STATE_DIM:
+            raise ValueError(
+                f"measurement_matrix must have shape (m, {STATE_DIM}), "
+                f"got {measurement_matrix.shape}"
+            )
+        dim = measurement_matrix.shape[0]
+        if innovation.shape != (dim,):
+            raise ValueError(f"innovation must have shape ({dim},), got {innovation.shape}")
+        if measurement_covariance.shape != (dim, dim):
+            raise ValueError(
+                f"measurement_covariance must have shape ({dim}, {dim}), "
+                f"got {measurement_covariance.shape}"
+            )
+
         innovation_covariance = (
             measurement_matrix @ self._covariance @ measurement_matrix.T + measurement_covariance
         )
