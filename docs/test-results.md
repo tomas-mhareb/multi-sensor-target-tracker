@@ -123,16 +123,16 @@ Mean ± standard error over seeds 1–20 (20 per scenario).
 
 Timing, DEV-1: varies from run to run, and is quoted for this platform only.
 
-| Scenario | Cycle time, mean | Cycle time, p95 | Share of one core in real time |
-|---|---|---|---|
-| G_single_clean | 3.4 ± 0.0 us | 3.9 ± 0.1 us | 0.025 ± 0.000% |
-| H_manoeuvring | 3.5 ± 0.1 us | 4.2 ± 0.2 us | 0.025 ± 0.000% |
-| D_crossing | 5.1 ± 0.1 us | 6.1 ± 0.3 us | 0.050 ± 0.000% |
-| C_multi_target | 16.2 ± 0.3 us | 20.9 ± 1.2 us | 0.225 ± 0.003% |
-| B_single_noisy | 8.8 ± 0.1 us | 19.9 ± 0.6 us | 0.051 ± 0.000% |
-| E_missed_detections | 3.6 ± 0.1 us | 4.5 ± 0.2 us | 0.016 ± 0.000% |
-| F_false_alarms | 31.9 ± 0.3 us | 53.3 ± 0.6 us | 0.188 ± 0.002% |
-| I_radar_camera | 7.4 ± 0.0 us | 11.4 ± 0.0 us | 0.055 ± 0.000% |
+| Scenario | Cycle time, mean | Cycle time, p95 | Worst cycle, any seed | Share of one core in real time |
+|---|---|---|---|---|
+| G_single_clean | 3.6 ± 0.1 us | 4.4 ± 0.2 us | 76 us | 0.026 ± 0.001% |
+| H_manoeuvring | 3.6 ± 0.1 us | 4.8 ± 0.2 us | 89 us | 0.026 ± 0.000% |
+| D_crossing | 5.3 ± 0.1 us | 7.6 ± 0.3 us | 65 us | 0.051 ± 0.000% |
+| C_multi_target | 15.9 ± 0.2 us | 20.3 ± 0.7 us | 149 us | 0.218 ± 0.002% |
+| B_single_noisy | 8.5 ± 0.1 us | 18.3 ± 0.3 us | 522 us | 0.049 ± 0.000% |
+| E_missed_detections | 3.5 ± 0.1 us | 4.0 ± 0.1 us | 72 us | 0.016 ± 0.000% |
+| F_false_alarms | 30.5 ± 0.3 us | 50.9 ± 0.6 us | 159 us | 0.179 ± 0.002% |
+| I_radar_camera | 7.5 ± 0.1 us | 12.1 ± 0.2 us | 172 us | 0.056 ± 0.000% |
 
 Failed runs: 0.
 
@@ -176,8 +176,17 @@ every detection that went to the other target's track did so between 17 and 23 s
 around the zero-separation crossing at 20 s, and each is a switch away and a switch
 back.
 
-**Timing.** Ten targets take 16.2 ± 0.3 us a cycle and 0.225% of one core to keep
-up in real time; the heaviest stream, F's 80% clutter, 31.9 us and 0.188%. No run of the 160 failed.
+**Timing.** Ten targets take 15.9 ± 0.2 us a cycle and 0.218% of one core to keep
+up in real time; the heaviest stream, F's 80% clutter, 30.5 us and 0.179%. No run of
+the 160 failed. The timing table is from a second run of the benchmark, made to add
+the worst cycle; the accuracy and tracking tables came out identical, as a fixed seed
+requires.
+
+**SYS-007 at V1.0.** The worst single cycle with ten targets, over all twenty runs,
+was 149 us; the largest anywhere in the benchmark, 522 us (B_single_noisy). Worst
+cycles are outliers set by whatever else the machine is doing -- one `scripts/demo.sh`
+run of C_multi_target saw 426 us -- so the margin is quoted from the largest seen:
+**19× under the 10 ms budget**.
 
 ---
 

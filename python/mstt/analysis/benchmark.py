@@ -96,6 +96,7 @@ class RunRecord:
     false_alarms_associated: float | None
     cycle_mean_us: float
     cycle_p95_us: float
+    cycle_max_us: float
     core_share: float | None
 
 
@@ -132,6 +133,7 @@ def record_from(scenario: str, seed: int, metrics: dict, timing: dict) -> RunRec
         false_alarms_associated=association["false_alarms_associated_fraction"],
         cycle_mean_us=timing["cycle_us"]["mean"],
         cycle_p95_us=timing["cycle_us"]["p95"],
+        cycle_max_us=timing["cycle_us"]["max"],
         core_share=timing["real_time_core_share"],
     )
 
@@ -203,6 +205,9 @@ def summarise(records: Sequence[RunRecord], failures: Sequence[FailedRun] = ()) 
             "min_scored_scan_fraction": min(r.scored_scan_fraction for r in runs),
             "missed_targets": sum(r.missed_targets for r in runs),
             "target_runs": sum(r.targets for r in runs),
+            # SYS-007 bounds every cycle, so its evidence is the worst one seen in any
+            # run, not an average of each run's worst.
+            "worst_cycle_us": max(r.cycle_max_us for r in runs),
         }
         summary[name] = block
     return summary
@@ -255,13 +260,15 @@ def format_markdown(summary: dict, seeds: Sequence[int], platform: str) -> str:
         "",
         f"Timing, {platform}: varies from run to run, and is quoted for this platform only.",
         "",
-        "| Scenario | Cycle time, mean | Cycle time, p95 | Share of one core in real time |",
-        "|---|---|---|---|",
+        "| Scenario | Cycle time, mean | Cycle time, p95 | Worst cycle, any seed "
+        "| Share of one core in real time |",
+        "|---|---|---|---|---|",
     ]
     for name, b in summary.items():
         lines.append(
             f"| {name} | {_cell(b['cycle_mean_us'], 1, unit=' us')} "
             f"| {_cell(b['cycle_p95_us'], 1, unit=' us')} "
+            f"| {b['worst_cycle_us']:.0f} us "
             f"| {_cell(b['core_share'], 3, scale=100, unit='%')} |"
         )
     failed = sum(b["failed"] for b in summary.values())

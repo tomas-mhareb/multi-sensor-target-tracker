@@ -171,7 +171,8 @@ not change. This has not been done: every measurement in this project is simulat
 from recorded civilian video (CON-004).
 
 **Is it fast enough for real time?** Measured on DEV-1 with the `-O2` build, ten
-targets take 16.2 µs per update cycle, 0.225% of one core to keep up with the radar.
+targets take 15.9 µs per update cycle on average, 0.218% of one core to keep up with
+the radar; the worst single cycle in the whole benchmark was 522 µs.
 The budget SYS-007 sets is 10 ms. The engine is single-threaded and does not need
 threads yet; at hundreds of targets the O(n²m) assignment would dominate, and the
 standard answer is to split the problem into independent clusters before assigning.

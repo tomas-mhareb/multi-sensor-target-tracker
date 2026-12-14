@@ -35,6 +35,7 @@ def record(scenario="G_single_clean", seed=1, **overrides) -> RunRecord:
         false_alarms_associated=None,
         cycle_mean_us=3.0,
         cycle_p95_us=4.0,
+        cycle_max_us=6.0,
         core_share=0.0002,
     )
     return RunRecord(**(fields | overrides))
@@ -63,14 +64,14 @@ METRICS = {
         "false_alarms_associated_fraction": 0.01,
     },
 }
-TIMING = {"cycle_us": {"mean": 5.0, "p95": 9.0}, "real_time_core_share": 0.001}
+TIMING = {"cycle_us": {"mean": 5.0, "p95": 9.0, "max": 40.0}, "real_time_core_share": 0.001}
 
 
 def test_a_record_takes_each_figure_from_its_own_field():
     r = record_from("I_radar_camera", 7, METRICS, TIMING)
     assert (r.position_rmse_m, r.measurement_rmse_m, r.improvement) == (1.5, 6.0, 4.0)
     assert (r.targets, r.missed_targets, r.false_tracks, r.identity_switches) == (2, 1, 1, 2)
-    assert (r.cycle_p95_us, r.core_share) == (9.0, 0.001)
+    assert (r.cycle_p95_us, r.cycle_max_us, r.core_share) == (9.0, 40.0, 0.001)
     assert (r.redundant_tracks, r.scored_scan_fraction) == (1, 0.25)
 
 
@@ -81,14 +82,15 @@ def test_sys_006_passes_only_if_every_sensor_passes():
 def test_figures_are_a_mean_with_its_standard_error_and_counts_are_totals():
     runs = [
         record(seed=1, position_rmse_m=1.0, false_tracks=1, meets_sys_006=False),
-        record(seed=2, position_rmse_m=2.0, missed_targets=1),
-        record(seed=3, position_rmse_m=3.0, false_tracks=2),
+        record(seed=2, position_rmse_m=2.0, missed_targets=1, cycle_max_us=90.0),
+        record(seed=3, position_rmse_m=3.0, false_tracks=2, cycle_max_us=30.0),
     ]
     block = summarise(runs)["G_single_clean"]
     assert block["position_rmse_m"]["mean"] == pytest.approx(2.0)
     assert block["position_rmse_m"]["se"] == pytest.approx(1.0 / math.sqrt(3))
     assert (block["false_tracks"], block["missed_targets"], block["target_runs"]) == (3, 1, 3)
     assert (block["sys_006_passed"], block["seeds"]) == (2, 3)
+    assert block["worst_cycle_us"] == 90.0, "the worst cycle of any run, not a mean"
 
 
 def test_a_run_whose_target_gained_a_second_track_is_counted_and_its_coverage_shown():
