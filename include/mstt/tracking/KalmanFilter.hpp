@@ -203,6 +203,20 @@ public:
         const Eigen::Matrix<double, MeasDim, MeasDim>& measurement_covariance) const {
         const Eigen::Matrix<double, MeasDim, 1> innovation =
             measurement - measurement_matrix * state_;
+        return statistics_of_innovation<MeasDim>(innovation, measurement_matrix,
+                                                 measurement_covariance);
+    }
+
+    /// innovation_statistics for a caller that forms the innovation itself (V0.9).
+    ///
+    /// The counterpart of update_with_innovation: an extended filter's innovation is
+    /// `z - h(x)`, not `z - H x`, and for a bearing it must also be wrapped. The camera
+    /// gate uses this, so the gate, the cost and the update all see the same nu and S.
+    template <int MeasDim>
+    [[nodiscard]] InnovationStatistics statistics_of_innovation(
+        const Eigen::Matrix<double, MeasDim, 1>& innovation,
+        const Eigen::Matrix<double, MeasDim, core::kStateDim>& measurement_matrix,
+        const Eigen::Matrix<double, MeasDim, MeasDim>& measurement_covariance) const {
         const Eigen::Matrix<double, MeasDim, MeasDim> innovation_covariance =
             measurement_matrix * covariance_ * measurement_matrix.transpose() +
             measurement_covariance;
@@ -227,11 +241,29 @@ public:
     update(const Eigen::Matrix<double, MeasDim, 1>& measurement,
            const Eigen::Matrix<double, MeasDim, core::kStateDim>& measurement_matrix,
            const Eigen::Matrix<double, MeasDim, MeasDim>& measurement_covariance) {
-        using MeasVector = Eigen::Matrix<double, MeasDim, 1>;
+        const Eigen::Matrix<double, MeasDim, 1> innovation =
+            measurement - measurement_matrix * state_;
+        return update_with_innovation<MeasDim>(innovation, measurement_matrix,
+                                               measurement_covariance);
+    }
+
+    /// The update both filters share: fold in a measurement whose innovation the
+    /// caller has already formed.
+    ///
+    /// The linear filter's innovation is z - H x. The extended filter's (V0.9) is
+    /// z - h(x), with H the Jacobian of h at the prediction, and for an angle it must
+    /// also be wrapped, which only the measurement model knows to do. Everything after
+    /// the innovation is identical, so it is written once, and update() is this with
+    /// nu = z - H x. That is what makes an extended update with a linear model
+    /// reproduce the linear one exactly rather than within a tolerance (ADR-004).
+    template <int MeasDim>
+    [[nodiscard]] UpdateReport<MeasDim> update_with_innovation(
+        const Eigen::Matrix<double, MeasDim, 1>& innovation,
+        const Eigen::Matrix<double, MeasDim, core::kStateDim>& measurement_matrix,
+        const Eigen::Matrix<double, MeasDim, MeasDim>& measurement_covariance) {
         using MeasMatrix = Eigen::Matrix<double, MeasDim, MeasDim>;
         using GainMatrix = Eigen::Matrix<double, core::kStateDim, MeasDim>;
 
-        const MeasVector innovation = measurement - measurement_matrix * state_;
         const MeasMatrix innovation_covariance =
             measurement_matrix * covariance_ * measurement_matrix.transpose() +
             measurement_covariance;

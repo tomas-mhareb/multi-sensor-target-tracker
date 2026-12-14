@@ -38,6 +38,7 @@ mstt_set_target_warnings(mstt_tracking)
 mstt_enable_sanitizers(mstt_tracking)
 
 add_library(mstt_sensors
+    sensors/CameraMeasurementModel.cpp
     sensors/RadarMeasurementModel.cpp)
 add_library(mstt::sensors ALIAS mstt_sensors)
 
@@ -50,7 +51,8 @@ mstt_enable_sanitizers(mstt_sensors)
 add_library(mstt_io
     io/MeasurementReader.cpp
     io/RunSummary.cpp
-    io/TrackWriter.cpp)
+    io/TrackWriter.cpp
+    io/UdpMeasurementReceiver.cpp)
 add_library(mstt::io ALIAS mstt_io)
 
 target_include_directories(mstt_io PUBLIC ${PROJECT_SOURCE_DIR}/include)
@@ -58,7 +60,7 @@ target_include_directories(mstt_io PUBLIC ${PROJECT_SOURCE_DIR}/include)
 # headers, so nothing downstream has to compile a 25,000-line header, and the parser
 # can be replaced without touching a single consumer.
 target_link_libraries(mstt_io
-    PUBLIC mstt::core
+    PUBLIC mstt::core mstt::sensors
     PRIVATE nlohmann_json::nlohmann_json)
 
 mstt_set_target_warnings(mstt_io)
@@ -66,6 +68,7 @@ mstt_enable_sanitizers(mstt_io)
 
 target_sources(mstt_tracking PRIVATE tracking/Association.cpp)
 target_sources(mstt_tracking PRIVATE tracking/TrackLifecycle.cpp)
+target_sources(mstt_tracking PRIVATE tracking/CameraUpdate.cpp)
 target_sources(mstt_tracking PRIVATE tracking/MultiTargetTracker.cpp)
 # io/TrackerConfigWriter.cpp builds with mstt_tracking rather than mstt_io: it
 # serializes a MultiTargetTrackerConfig, so placing it in mstt_io would make io

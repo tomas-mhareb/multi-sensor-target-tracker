@@ -20,6 +20,7 @@
 #include "mstt/io/RunSummary.hpp"
 #include "mstt/io/TrackWriter.hpp"
 #include "mstt/io/TrackerConfigWriter.hpp"
+#include "mstt/io/UdpMeasurementReceiver.hpp"
 #include "mstt/logging/Logger.hpp"
 #include "mstt/tracking/MultiTargetTracker.hpp"
 
@@ -31,8 +32,13 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <numeric>
+#include <cstdint>
+#include <optional>
+#include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -53,6 +59,7 @@ void print_usage(std::ostream& stream) {
            << "          [--confirm-hits <M>] [--confirm-window <N>] "
               "[--delete-misses <K>]\n"
            << "          [--out <path>] [--log <path>] [--log-level <severity>]\n"
+           << "          [--udp <port> [--udp-idle-timeout <s>] [--udp-receive-buffer <bytes>]]\n"
            << "  tracker --version\n\n"
            << "Reads <run-dir>/measurements.jsonl and <run-dir>/run_summary.json, and\n"
            << "writes <run-dir>/tracks.jsonl unless --out names another path.\n\n"
@@ -63,7 +70,16 @@ void print_usage(std::ostream& stream) {
            << "--confirm-hits (M), --confirm-window (N) and --delete-misses (K) are the\n"
            << "track lifecycle of SYS-008: a track confirms on M detections within its\n"
            << "first N scans and is deleted after K consecutive scans with none. They\n"
-           << "default to 3, 5 and 4.\n";
+           << "default to 3, 5 and 4.\n\n"
+           << "--udp receives the measurements on 127.0.0.1:<port> instead of reading\n"
+           << "measurements.jsonl (ADR-005); 0 picks a free port. The tracker prints\n"
+           << "'listening on udp 127.0.0.1:<port>' once bound, and stops at the sender's\n"
+           << "end-of-stream datagram or after --udp-idle-timeout seconds without one\n"
+           << "(default 10). Late and malformed datagrams are dropped and counted.\n"
+           << "--udp-receive-buffer requests a kernel buffer (default 4 MiB); the system\n"
+           << "may grant less, and the tracker prints what it got. A tracker slower than\n"
+           << "its feed fills that buffer, and the kernel then drops datagrams.\n"
+           << "run_summary.json is still read from <run-dir>.\n";
 }
 
 struct Options {
@@ -75,6 +91,10 @@ struct Options {
     /// either the default would write a log larger than the measurement stream.
     mstt::logging::Severity log_level = mstt::logging::Severity::Info;
     mstt::tracking::MultiTargetTrackerConfig tracker;
+    /// Receive over UDP on this loopback port instead of reading measurements.jsonl.
+    std::optional<std::uint16_t> udp_port;
+    double udp_idle_timeout_s = 10.0;
+    int udp_receive_buffer_bytes = mstt::io::UdpReceiverConfig{}.receive_buffer_bytes;
 };
 
 /// Parse one numeric option, rejecting trailing junk.
@@ -152,6 +172,20 @@ Options parse_arguments(int argc, char** argv) {
                 parse_integer(flag, require_value("--delete-misses"));
         } else if (flag == "--gate") {
             options.tracker.gate_probability = parse_number(flag, require_value("--gate"));
+        } else if (flag == "--udp") {
+            const int port = parse_integer(flag, require_value("--udp"));
+            if (port < 0 || port > std::numeric_limits<std::uint16_t>::max()) {
+                throw std::invalid_argument("--udp expects a port from 0 to 65535");
+            }
+            options.udp_port = static_cast<std::uint16_t>(port);
+        } else if (flag == "--udp-receive-buffer") {
+            options.udp_receive_buffer_bytes =
+                parse_integer(flag, require_value("--udp-receive-buffer"));
+            if (options.udp_receive_buffer_bytes <= 0) {
+                throw std::invalid_argument("--udp-receive-buffer expects a positive size");
+            }
+        } else if (flag == "--udp-idle-timeout") {
+            options.udp_idle_timeout_s = parse_number(flag, require_value("--udp-idle-timeout"));
         } else if (flag == "--velocity-sigma") {
             options.tracker.initial_velocity_sigma_mps =
                 parse_number(flag, require_value("--velocity-sigma"));
@@ -187,9 +221,25 @@ int run(const Options& options) {
     }
     mstt::logging::Logger logger(log_file, options.log_level);
 
-    mstt::tracking::MultiTargetTracker tracker(
-        options.tracker, mstt::io::read_sensor_positions(summary_path), &logger);
-    mstt::io::MeasurementReader reader(measurements_path);
+    mstt::tracking::MultiTargetTracker tracker(options.tracker,
+                                               mstt::io::read_sensor_positions(summary_path),
+                                               mstt::io::read_cameras(summary_path), &logger);
+    // The transport adapter of ADR-005: everything below reads through `source` and
+    // cannot tell which one it is.
+    std::unique_ptr<mstt::io::MeasurementSource> source;
+    const mstt::io::UdpMeasurementReceiver* udp = nullptr;
+    std::string source_name = measurements_path;
+    if (options.udp_port) {
+        auto receiver = std::make_unique<mstt::io::UdpMeasurementReceiver>(
+            mstt::io::UdpReceiverConfig{*options.udp_port, options.udp_idle_timeout_s,
+                                        options.udp_receive_buffer_bytes});
+        udp = receiver.get();
+        source_name = "udp " + receiver->address();
+        source = std::move(receiver);
+    } else {
+        source = std::make_unique<mstt::io::MeasurementReader>(measurements_path);
+    }
+    mstt::io::MeasurementSource& reader = *source;
     mstt::io::TrackWriter writer(options.out_path);
 
     // Written before the run rather than after, so that a run interrupted part way
@@ -218,8 +268,10 @@ int run(const Options& options) {
     // the filter's cycle. Simulation time and wall-clock time stay strictly separate
     // (docs/conventions.md section 4).
     std::vector<double> cycle_us;
-    double nis_total = 0.0;
-    long long nis_samples = 0;
+    // Per sensor, because a radar's NIS has two degrees of freedom and a camera's one
+    // (V0.9): a pooled mean has an expectation that depends on the mix of sensors and
+    // describes neither. On I_radar_camera it read 1.48.
+    std::map<std::string, std::pair<double, long long>> nis_by_sensor;
     double last_scan_t_s = 0.0;
 
     // The unit of work is a scan, not a measurement: association is a decision about
@@ -243,13 +295,22 @@ int run(const Options& options) {
         cycle_us.push_back(std::chrono::duration<double, std::micro>(finished - started).count());
         for (const mstt::io::TrackRecord& record : records) {
             if (record.kind == "update") {
-                nis_total += record.nis;
-                ++nis_samples;
+                auto& [total, samples] = nis_by_sensor[record.sensor_id];
+                total += record.nis;
+                ++samples;
             }
             writer.write(record);
         }
         scan.clear();
     };
+
+    if (udp != nullptr) {
+        // Flushed, because a sender started by a script waits for this line before
+        // sending anything: a datagram sent to a port nobody has bound yet is gone.
+        std::cout << "listening on " << source_name << " (receive buffer "
+                  << udp->receive_buffer_bytes() << " bytes)\n"
+                  << std::flush;
+    }
 
     while (const auto measurement = reader.next()) {
         const bool continues_scan = !scan.empty() && scan.front().t_s == measurement->t_s &&
@@ -263,8 +324,8 @@ int run(const Options& options) {
 
     if (cycle_us.empty()) {
         logger.log(0.0, mstt::logging::Severity::Error, "app",
-                   "no measurements read from " + measurements_path);
-        std::cerr << "no measurements read from " << measurements_path << "\n";
+                   "no measurements read from " + std::string(udp != nullptr ? "udp" : measurements_path));
+        std::cerr << "no measurements read from " << source_name << "\n";
         return 1;
     }
 
@@ -276,16 +337,61 @@ int run(const Options& options) {
                    std::to_string(tracker.tracks_deleted()) + " deleted, " +
                    std::to_string(tracker.track_count()) + " held");
 
+    if (udp != nullptr) {
+        // The port is left out of the log: the operating system chose it, and a log that
+        // changed with it would not reproduce byte for byte (SYS-003). stdout has it.
+        const auto& counters = udp->counters();
+        logger.log(last_scan_t_s, mstt::logging::Severity::Info, "udp",
+                   std::to_string(counters.datagrams) + " datagrams, " +
+                       std::to_string(counters.accepted) + " accepted; end marker " +
+                       (counters.end_marker_received
+                            ? "received, sender reported " +
+                                  std::to_string(counters.records_sent) + " sent"
+                            : "never received"));
+        const auto warn = [&](const long long count, const std::string& what) {
+            if (count > 0) {
+                logger.log(last_scan_t_s, mstt::logging::Severity::Warning, "udp",
+                           std::to_string(count) + " " + what);
+            }
+        };
+        warn(counters.late, "datagram(s) dropped as late, each earlier than a record "
+                            "already processed");
+        warn(counters.malformed, "datagram(s) dropped as malformed, not a measurement record");
+        warn(counters.lost(), "datagram(s) lost, sent but never received");
+        if (!counters.end_marker_received) {
+            logger.log(last_scan_t_s, mstt::logging::Severity::Warning, "udp",
+                       "stream ended by the idle timeout; losses cannot be counted");
+        }
+    }
+
     std::sort(cycle_us.begin(), cycle_us.end());
     const double mean_us = std::accumulate(cycle_us.begin(), cycle_us.end(), 0.0) /
                            static_cast<double>(cycle_us.size());
 
     std::cout << "measurements read : " << reader.count() << "\n"
-              << "track records     : " << writer.count() << "\n"
-              << "mean NIS          : " << std::fixed << std::setprecision(4)
-              << (nis_samples > 0 ? nis_total / static_cast<double>(nis_samples) : 0.0) << " over "
-              << nis_samples << " updates\n"
-              << "scans             : " << cycle_us.size() << "\n"
+              << "track records     : " << writer.count() << "\n";
+    for (const auto& [sensor_id, sums] : nis_by_sensor) {
+        std::cout << "mean NIS          : " << std::fixed << std::setprecision(4)
+                  << sums.first / static_cast<double>(sums.second) << " over " << sums.second
+                  << " updates from " << sensor_id << "\n";
+    }
+    if (tracker.camera_updates() > 0 || tracker.camera_measurements_unassociated() > 0) {
+        std::cout << "camera            : " << tracker.camera_updates() << " updates, "
+                  << tracker.camera_measurements_unassociated()
+                  << " measurements discarded (a camera never initiates a track)\n";
+    }
+    if (udp != nullptr) {
+        const auto& counters = udp->counters();
+        std::cout << "udp               : " << counters.accepted << " accepted of "
+                  << counters.datagrams << " datagrams; " << counters.late << " late, "
+                  << counters.malformed << " malformed, "
+                  << (counters.lost() >= 0 ? std::to_string(counters.lost())
+                                           : std::string("unknown"))
+                  << " lost"
+                  << (counters.end_marker_received ? "" : " (no end marker: idle timeout)")
+                  << "\n";
+    }
+    std::cout << "scans             : " << cycle_us.size() << "\n"
               << "tracks            : " << tracker.confirmed_track_count() << " confirmed of "
               << tracker.track_count() << " held; " << tracker.tracks_initiated() << " initiated, "
               << tracker.tracks_confirmed() << " confirmed, " << tracker.tracks_deleted()

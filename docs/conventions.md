@@ -189,6 +189,28 @@ that carries it -- file, socket, or hardware -- is an implementation detail.
 | `values` | The measurement itself. Ordered as the covariance rows are ordered |
 | `covariance` | The sensor's R, in the units of `values`, row-major |
 
+#### Camera rows (V0.9)
+
+A camera row carries the image column a detector reported, in pixels, and nothing
+else -- not an angle, and not a position (ADR-022):
+
+```json
+{"meas_id": 43, "t_s": 1.200000, "sensor_id": "camera_0", "sensor_type": "camera",
+ "frame": "image", "values": {"u_px": 412.3378500}, "covariance": [[2.25]]}
+```
+
+| Quantity | Convention |
+|---|---|
+| `u_px` | Column, pixels, in `[0, W]`. **Increases to the right** in the image, as every image library counts them |
+| Boresight `psi` | Direction the optical axis points, the angle convention of section 2. Authored as `boresight_deg` in a scenario, stored as `boresight_rad` |
+| Off-boresight angle `alpha` | `wrap(theta - psi)`, where `theta` is the world bearing from the camera to the target. **Positive to the camera's left**, because section 2 is counter-clockwise |
+| Projection | `u = c_x - f_x tan(alpha)`. The minus sign is the two conventions meeting: left is positive `alpha` and small `u` |
+| Visible | `cos(alpha) > 0` (in front) and `u` in `[0, W]`. A row is never written for anything else, so a reported column is always inside the image |
+
+A column on its own cannot be placed in the world: it fixes a line of sight from the
+camera, with no range. To model it the tracker needs the camera's pose and
+intrinsics, which `run_summary.json` records (section 6.6).
+
 **Ground truth never appears in this file.** Which target produced a measurement, and
 whether a measurement is a false alarm, are written separately to
 `measurement_truth.csv`:
@@ -230,7 +252,7 @@ after processing one measurement. This is the file every metric is computed from
 | `sensor_id` | Which sensor produced that measurement |
 | `state` | The estimate: position in metres, velocity in metres per second |
 | `covariance` | The full symmetric 4x4 P, row-major, in state order `[x, y, vx, vy]` |
-| `nis` | `nu' S^-1 nu` for an `update` row; **zero and meaningless on an `init` row** |
+| `nis` | `nu' S^-1 nu` for an `update` row; **zero and meaningless on an `init` row**. Its degrees of freedom are the measurement's dimension: 2 for a radar row, **1 for a camera row** (V0.9), so NIS is only ever averaged within one sensor |
 
 `kind` exists because an `init` row carries no innovation. Including its NIS in the
 SYS-006 statistic would add a value that is not a sample of the chi-squared
@@ -315,7 +337,32 @@ data/runs/<scenario_name>/
   tracks.jsonl            # V0.3  tracker output
   metrics.json            # V0.3  computed performance metrics
   run.log                 # V0.6  structured log
+  run_summary.json        # V0.2  what the simulator produced, and the sensors' setup
 ```
+
+`run_summary.json` is what makes a run directory readable without the scenario file
+that produced it. The tracker reads two of its fields:
+
+| Field | Contents |
+|---|---|
+| `sensor_positions` | `{sensor_id: [x_m, y_m]}` for every sensor (V0.2) |
+| `cameras` | `{sensor_id: {position_m, boresight_rad, focal_length_px, principal_point_px, image_width_px}}` for every camera; empty without one (V0.9) |
+
+### 6.7 UDP transport (V0.9)
+
+The same records as section 6.2, carried one per datagram to `127.0.0.1` instead of
+one per line of a file ([ADR-005](design-decisions.md), [ADR-024](design-decisions.md)).
+
+| Rule | |
+|---|---|
+| Payload | One line of `measurements.jsonl`, byte for byte, UTF-8, no trailing newline |
+| Order | Sent in file order. A record earlier than one already processed is dropped as late |
+| End of stream | `{"end_of_stream": true, "records_sent": N}`: control, not a measurement; `N` counts the records sent before it. Sent three times, 0.2 s apart; the receiver stops at the first it reads |
+| Without the marker | The receiver stops after its idle timeout (default 10 s) and reports losses as unknown |
+| Address | `127.0.0.1` only. The tracker binds no other interface |
+
+`run_summary.json` is still read from the run directory: it describes the sensors'
+setup, which is configuration, not a stream.
 
 ## 7. Worked example
 

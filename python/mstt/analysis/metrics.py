@@ -21,7 +21,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -40,6 +40,7 @@ from mstt.tracking.kalman import (
     NEES_DOF,
     NIS_DOF_POSITION,
     chi_squared_interval,
+    chi_squared_one_dof_truncated_moments,
     chi_squared_two_dof_interval,
     chi_squared_two_dof_truncated_moments,
     normalized_estimation_error_squared,
@@ -350,6 +351,8 @@ def consistency_metrics(
     confidence: float = 0.95,
     gate_probability: float | None = None,
     confirmed_only: bool = True,
+    degrees_of_freedom: int = NIS_DOF_POSITION,
+    sensor_ids: Collection[str] | None = None,
 ) -> ConsistencyMetrics:
     """NIS statistics over the update estimates (SYS-006).
 
@@ -373,8 +376,21 @@ def consistency_metrics(
             performance against targets together with its performance against clutter
             and describe neither. Set false only to characterise the tentative
             population deliberately.
+        degrees_of_freedom: The measurement dimension of the sensors scored: 2 for a
+            radar's converted position, 1 for a camera's pixel column (V0.9). Every
+            expectation here depends on it.
+        sensor_ids: Score only updates from these sensors. ``None`` scores every
+            update, which is only meaningful when all sensors share one measurement
+            dimension -- averaging a 2-dof NIS with a 1-dof NIS gives a number whose
+            expectation is a mixture nobody asked for. Measured on I_radar_camera:
+            1.4833 against a 2-dof expectation of 1.9862, -8.7 standard errors, from a
+            filter whose radar and camera NIS are each on target.
     """
+    if degrees_of_freedom not in (1, NIS_DOF_POSITION):
+        raise ValueError(f"degrees_of_freedom must be 1 or 2, got {degrees_of_freedom!r}")
     rows = [estimate for estimate in estimates if estimate.is_update]
+    if sensor_ids is not None:
+        rows = [estimate for estimate in rows if estimate.sensor_id in sensor_ids]
     if confirmed_only:
         rows = [estimate for estimate in rows if estimate.is_confirmed]
     samples = [estimate.nis for estimate in rows]
@@ -385,17 +401,26 @@ def consistency_metrics(
             else "no update estimates to compute NIS over"
         )
 
-    lower, upper = chi_squared_two_dof_interval(confidence)
+    two_dof = degrees_of_freedom == NIS_DOF_POSITION
+    # The 2-dof route is the closed form it has always been, so radar-only runs score
+    # to the same bits as before V0.9.
+    lower, upper = (
+        chi_squared_two_dof_interval(confidence)
+        if two_dof
+        else chi_squared_interval(degrees_of_freedom, confidence)
+    )
     inside = [lower <= value <= upper for value in samples]
 
     count = len(samples)
     mean_nis = float(np.mean(samples))
 
     if gate_probability is None:
-        expected_mean = float(NIS_DOF_POSITION)
-        variance = 2.0 * NIS_DOF_POSITION
-    else:
+        expected_mean = float(degrees_of_freedom)
+        variance = 2.0 * degrees_of_freedom
+    elif two_dof:
         expected_mean, variance = chi_squared_two_dof_truncated_moments(gate_probability)
+    else:
+        expected_mean, variance = chi_squared_one_dof_truncated_moments(gate_probability)
 
     mean_se = math.sqrt(variance / count)
     fraction = float(np.mean(inside))
@@ -403,7 +428,7 @@ def consistency_metrics(
 
     return ConsistencyMetrics(
         samples=count,
-        degrees_of_freedom=NIS_DOF_POSITION,
+        degrees_of_freedom=degrees_of_freedom,
         gate_probability=gate_probability,
         mean_nis=mean_nis,
         expected_mean_nis=expected_mean,
@@ -637,6 +662,9 @@ class MeasurementBaseline:
 def measurement_baseline(run_dir: Path | str) -> MeasurementBaseline:
     """RMSE of the converted radar measurements against truth, before filtering.
 
+    Radar rows only. A camera's pixel column has no range, so it cannot be converted
+    to a position and has no position error; camera rows are skipped (V0.9).
+
     False alarms are skipped and counted, not scored. A false alarm has no true
     position, so there is no error to compute for it -- the baseline is the accuracy of
     the returns that *did* come from a target, which is exactly the figure the filter
@@ -666,6 +694,8 @@ def measurement_baseline(run_dir: Path | str) -> MeasurementBaseline:
     errors = []
     false_alarms = 0
     for measurement in read_measurements_jsonl(run_dir / "measurements.jsonl"):
+        if measurement.frame != "polar":
+            continue
         target_id = key[measurement.meas_id]
         if target_id == FALSE_ALARM_TARGET_ID:
             false_alarms += 1
@@ -735,6 +765,12 @@ class RunMetrics:
     whole_run: ErrorMetrics
     steady_state: ErrorMetrics
     consistency: ConsistencyMetrics
+    """SYS-006 over the two-dimensional (radar) sensors together: exactly the figure
+    every run before V0.9 reported, so radar-only runs compare across versions."""
+    consistency_by_sensor: dict[str, ConsistencyMetrics]
+    """SYS-006 per sensor, each against its own degrees of freedom (V0.9). A camera's
+    NIS has one, a radar's two; see :func:`consistency_metrics` for what pooling them
+    does."""
     estimation: tuple[EstimationConsistency, ...]
     """NEES by phase: ``all`` always, plus ``straight`` and ``manoeuvring`` when the
     run contains a manoeuvre."""
@@ -747,15 +783,41 @@ class RunMetrics:
     necessarily show.
     """
 
+    @property
+    def meets_sys_006(self) -> bool:
+        """SYS-006 holds for every sensor separately; one passing sensor cannot carry
+        another that fails."""
+        return all(block.meets_sys_006 for block in self.consistency_by_sensor.values())
+
     def as_dict(self) -> dict:
         data = asdict(self)
         # The headline figures are properties, which asdict does not see.
         data["continuity"] = self.continuity.as_dict()
         data["consistency"]["meets_sys_006"] = self.consistency.meets_sys_006
+        for sensor_id, block in self.consistency_by_sensor.items():
+            data["consistency_by_sensor"][sensor_id]["meets_sys_006"] = block.meets_sys_006
         for recorded, computed in zip(data["estimation"], self.estimation, strict=True):
             recorded["is_consistent"] = computed.is_consistent
             recorded["verdict"] = computed.verdict
         return data
+
+
+def measurement_dimensions(run_dir: Path | str) -> dict[str, int]:
+    """Each sensor's measurement dimension, read from its own rows (V0.9).
+
+    Taken from measurements.jsonl rather than inferred from sensor_type, so that a
+    sensor is scored by what it actually reported. A sensor whose rows disagree with
+    one another is a defect in the file and is refused.
+    """
+    dimensions: dict[str, int] = {}
+    for measurement in read_measurements_jsonl(Path(run_dir) / "measurements.jsonl"):
+        dimension = len(measurement.values)
+        if dimensions.setdefault(measurement.sensor_id, dimension) != dimension:
+            raise ValueError(
+                f"sensor {measurement.sensor_id!r} reports measurements of more than one "
+                f"dimension ({dimensions[measurement.sensor_id]} and {dimension})"
+            )
+    return dimensions
 
 
 def evaluate_run(
@@ -776,6 +838,7 @@ def evaluate_run(
 
     steady_state = error_metrics(estimates, truth, assignment, since_s=settling_s)
     baseline = measurement_baseline(run_dir)
+    sensor_dofs = measurement_dimensions(run_dir)
 
     intervals = read_manoeuvre_intervals(run_dir)
     phases = [PHASE_ALL] + ([PHASE_STRAIGHT, PHASE_MANOEUVRING] if intervals else [])
@@ -815,8 +878,20 @@ def evaluate_run(
         whole_run=error_metrics(estimates, truth, assignment),
         steady_state=steady_state,
         consistency=consistency_metrics(
-            estimates, gate_probability=tracker_config.gate_probability
+            estimates,
+            gate_probability=tracker_config.gate_probability,
+            sensor_ids={s for s, dof in sensor_dofs.items() if dof == NIS_DOF_POSITION},
         ),
+        consistency_by_sensor={
+            sensor_id: consistency_metrics(
+                estimates,
+                gate_probability=tracker_config.gate_probability,
+                degrees_of_freedom=dof,
+                sensor_ids={sensor_id},
+            )
+            for sensor_id, dof in sorted(sensor_dofs.items())
+            if any(e.is_update and e.is_confirmed and e.sensor_id == sensor_id for e in estimates)
+        },
         tracker_config=tracker_config,
         estimation=estimation,
         baseline=baseline,

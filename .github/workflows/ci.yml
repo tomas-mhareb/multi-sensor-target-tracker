@@ -99,7 +99,7 @@ jobs:
 
   docker:
     # The image in docker/Dockerfile builds and passes everything CI passes: the C++
-    # and Python unit tests and all seven scenarios (ADR-007, V0.8.1). Without this
+    # and Python unit tests and all eight scenarios (ADR-007, V0.8.1). Without this
     # job nothing would notice the image rotting, because the development machine
     # has no Docker to build it on.
     name: Docker image builds and passes
@@ -132,15 +132,22 @@ jobs:
         include:
           - variant: release
             cmake_args: ""
+            udp_replay_speed: 20
           - variant: sanitizers
             # Debug, so a report's stack trace names real lines rather than inlined
             # fragments. Output is byte-identical to the release build on all seven
             # scenarios (measured at V0.8.1), so the end-to-end checks still apply.
             cmake_args: -DCMAKE_BUILD_TYPE=Debug -DMSTT_ENABLE_SANITIZERS=ON
+            # A UDP replay must not outrun its consumer. Here F takes 9.6 ms a scan
+            # (24 ms at worst) against 0.1 s of simulation per scan: 20x delivers a
+            # scan every 5 ms, the tracker fell behind and Linux dropped 81 records
+            # (run 49198633253). 4x is a scan every 25 ms, slower than the worst scan.
+            udp_replay_speed: 4
     env:
       # Ignored by the release build, which links no sanitizer runtime.
       ASAN_OPTIONS: detect_leaks=1:detect_stack_use_after_return=1:strict_init_order=1
       UBSAN_OPTIONS: print_stacktrace=1
+      UDP_REPLAY_SPEED: ${{ matrix.udp_replay_speed }}
 
     steps:
       - name: Check out repository
@@ -175,7 +182,7 @@ jobs:
         run: ./build/apps/tracker --version
 
       # The whole pipeline, on the platform CON-002 requires: simulate in Python,
-      # track in C++, score in Python, for all seven scenarios. The script says what
+      # track in C++, score in Python, for all eight scenarios. The script says what
       # each scenario exercises; it is shared with the Docker image.
       - name: Set up Python for the simulator and the scorer
         uses: actions/setup-python@v7

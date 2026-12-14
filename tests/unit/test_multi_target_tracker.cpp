@@ -373,7 +373,7 @@ MultiTargetTracker make_tracker_with(const int confirm_hits, const int confirm_w
     config.lifecycle.confirm_hits = confirm_hits;
     config.lifecycle.confirm_window_scans = confirm_window_scans;
     config.lifecycle.delete_misses = delete_misses;
-    return MultiTargetTracker(config, origin_sensor(), logger);
+    return MultiTargetTracker(config, origin_sensor(), {}, logger);
 }
 
 /// Feed the same target along a straight line, one measurement per scan.

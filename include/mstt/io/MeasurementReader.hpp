@@ -1,6 +1,7 @@
 #pragma once
 
 #include "mstt/io/Measurement.hpp"
+#include "mstt/io/MeasurementSource.hpp"
 
 #include <fstream>
 #include <optional>
@@ -16,7 +17,7 @@
 /// touching anything downstream.
 namespace mstt::io {
 
-class MeasurementReader {
+class MeasurementReader final : public MeasurementSource {
 public:
     /// @param path Path to a JSON Lines measurement file.
     /// @throws std::runtime_error if the file cannot be opened.
@@ -36,10 +37,10 @@ public:
     /// names @c t_s the ordering authority. An out-of-order record would hand a
     /// negative interval to KalmanFilter::predict, and while that interval is rejected
     /// there, the error would surface far from its cause.
-    [[nodiscard]] std::optional<Measurement> next();
+    [[nodiscard]] std::optional<Measurement> next() override;
 
     /// Number of records returned so far.
-    [[nodiscard]] long long count() const noexcept { return count_; }
+    [[nodiscard]] long long count() const noexcept override { return count_; }
 
 private:
     std::string path_;

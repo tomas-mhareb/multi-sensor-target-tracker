@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 from collections import defaultdict
 from pathlib import Path
 
@@ -71,6 +72,11 @@ def plot_run(run_dir: Path, output: Path | None = None) -> Path:
     measurements_path = run_dir / "measurements.jsonl"
     if measurements_path.is_file():
         for m in read_measurements_jsonl(measurements_path):
+            # Only a polar return is a point. A camera's pixel column is a line of
+            # sight with no range, so it has no place on this map; its coverage is
+            # drawn as a field-of-view wedge instead, below.
+            if m.frame != "polar":
+                continue
             sx, sy = sensor_positions.get(m.sensor_id, (0.0, 0.0))
             dx, dy = polar_to_cartesian(m.values["range_m"], m.values["bearing_rad"])
             point = (sx + float(dx), sy + float(dy))
@@ -126,6 +132,9 @@ def plot_run(run_dir: Path, output: Path | None = None) -> Path:
     for sensor_id, (sx, sy) in sensor_positions.items():
         ax.plot(sx, sy, marker="^", markersize=12, color="black", zorder=5, label=sensor_id)
 
+    for index, camera in enumerate(summary.get("cameras", {}).values()):
+        _draw_field_of_view(ax, camera, truth_points, labelled=index == 0)
+
     _add_zoom_inset(ax, truth_points, detections_xy, clutter_xy)
 
     ax.set_xlabel("x — East (m)")
@@ -152,6 +161,33 @@ def plot_run(run_dir: Path, output: Path | None = None) -> Path:
     fig.savefig(output, dpi=140)
     plt.close(fig)
     return output
+
+
+def _draw_field_of_view(
+    ax, camera: dict, truth_points: list[tuple[float, float]], *, labelled: bool
+) -> None:
+    """Draw a camera's two field-of-view edges as dashed rays (V0.9).
+
+    The edges are where the image's first and last columns look:
+    alpha = atan((c_x - u) / f_x) for u = 0 and u = W, measured left of the boresight.
+    Each ray runs as far as the farthest truth point, so it frames the scene without
+    stretching the axes.
+    """
+    sx, sy = camera["position_m"]
+    reach = max((math.hypot(x - sx, y - sy) for x, y in truth_points), default=500.0) * 1.1
+    focal = camera["focal_length_px"]
+    centre = camera["principal_point_px"]
+    for edge_index, column in enumerate((0.0, camera["image_width_px"])):
+        edge = camera["boresight_rad"] + math.atan((centre - column) / focal)
+        ax.plot(
+            [sx, sx + reach * math.cos(edge)],
+            [sy, sy + reach * math.sin(edge)],
+            linestyle="--",
+            linewidth=0.9,
+            color="#2ca02c",
+            zorder=2,
+            label="camera field of view" if labelled and edge_index == 0 else None,
+        )
 
 
 def _add_zoom_inset(ax, truth_points, detections_xy, clutter_xy, half_width_m=40.0):

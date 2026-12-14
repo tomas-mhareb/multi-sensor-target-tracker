@@ -50,7 +50,7 @@ considered satisfied, regardless of whether the code appears to work.
 | **SYS-005** | The tracker shall estimate target position and velocity together with an associated covariance matrix. | Test | 0.3 | Met |
 | **SYS-008** | The track manager shall confirm a track after M detections within N scans, and delete a track after K consecutive missed detections, where M, N, and K are configurable. | Test | 0.6 | Met |
 | **SYS-009** | The system shall emit structured log records containing timestamp, component, severity, and optional track identifier, filtered by a configurable severity threshold. | Inspection | 0.6 | Met |
-| **SYS-011** | The system shall fuse measurements from at least two sensor types having different measurement models into a common track state. | Test | 0.9 | Open |
+| **SYS-011** | The system shall fuse measurements from at least two sensor types having different measurement models into a common track state. | Test | 0.9 | Met |
 | **SYS-012** | The system shall report position RMSE, velocity RMSE, track continuity, and false-track count for each scenario run. | Test | 0.8 | Met |
 
 ### Note on SYS-006 and SYS-014
@@ -153,8 +153,8 @@ empty cells are honest indications of unverified requirements, not oversights to
 | SYS-007 | `C_multi_target` end to end, 601 scans with 10 tracks held, timed around `process_scan` on DEV-1 | Pass — worst scan 298.6 us against a 10 ms budget, a 33x margin |
 | SYS-008 | `test_track_lifecycle.cpp` (20 cases, incl. exhaustive over all 4095 hit/miss sequences to twelve scans)<br>`test_multi_target_tracker.cpp` lifecycle block (15 cases)<br>`F_false_alarms` end to end: 2371 initiated, 2368 deleted, 3 confirmed | Pass — see [`test-results.md`](test-results.md) |
 | SYS-009 | `test_logging.cpp` (17 cases)<br>`run.log` from every scenario, schema in [`conventions.md`](conventions.md) section 6.5 | Pass — four named fields, `--log-level` threshold, byte-identical across reruns |
-| SYS-010 | `.github/workflows/ci.yml`, run 49099974590 on `develop` | Pass — 546 Python and 183 C++ cases on ubuntu-26.04, plus all seven scenarios end to end. See below. |
-| SYS-011 | — | — |
+| SYS-010 | `.github/workflows/ci.yml`, run 49099974590 on `develop`; at V0.9, run 49200204864 | Pass — at V0.9, 958 Python and 241 C++ cases on ubuntu-26.04, all eight scenarios end to end, three of them over UDP, in release, sanitizer and Docker builds. See below. |
+| SYS-011 | `test_camera_fusion.cpp` (11 cases): a radar-started track updated by camera columns, exactly as the extended update; the 1-dof gate; visibility; ln\|S\| in camera space; no initiation or lifecycle change<br>`test_camera_golden_vectors.cpp` / `test_camera_golden_vectors.py`: radar and camera interleaved on one filter, C++ == Python to 1e-12<br>`I_radar_camera` end to end in CI<br>`mstt.analysis.fusion_study`, 40 paired seeds | Pass — one track state updated by a radar (polar, converted) and a camera (pixel column, extended); position RMSE 0.743 ± 0.012 of radar-only, better on 40 of 40 seeds. See [`test-results.md`](test-results.md) |
 | SYS-012 | `test_continuity.py` (20 tests)<br>`test_metrics.py` continuity in `evaluate_run` (4 tests)<br>`metrics.json` asserted for all seven scenarios in CI's end-to-end loop | Pass — position RMSE, velocity RMSE, track continuity and false-track count reported for every run; see below |
 | SYS-013 | `test_manoeuvre.py` (33 tests)<br>`test_scenario.py` manoeuvre schema and scenario H (18 tests) | Pass |
 | SYS-014 | `test_metrics.py` estimation consistency (14 tests)<br>`test_kalman.py` NEES and chi-squared intervals (13 tests)<br>`mstt.analysis.evaluate --require-sys-014` | **Fail** — measured and recorded; see [`test-results.md`](test-results.md) |

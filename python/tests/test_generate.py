@@ -173,3 +173,37 @@ def test_slower_sensor_scans_less_often(tmp_path):
 
     assert fast.scans == 601
     assert slow.scans == 301
+
+
+def test_a_camera_run_records_its_cameras_and_writes_pixel_columns(tmp_path):
+    summary = generate_run(load("I_radar_camera"), tmp_path)
+    camera = summary.cameras["camera_0"]
+    assert camera["position_m"] == [-500.0, -50.0]
+    assert camera["boresight_rad"] == pytest.approx(0.9599310885968813)
+    assert set(summary.cameras) == {"camera_0"}  # radars are not cameras
+
+    rows = list(read_measurements_jsonl(tmp_path / "measurements.jsonl"))
+    camera_rows = [m for m in rows if m.sensor_id == "camera_0"]
+    assert camera_rows
+    assert all(m.frame == "image" and m.value_names == ("u_px",) for m in camera_rows)
+    assert all(0.0 <= m.values["u_px"] <= 1280.0 for m in camera_rows)
+
+
+def test_adding_a_camera_leaves_the_radar_stream_unchanged(tmp_path):
+    """Scenario I is G plus a camera; the radar's draws must be G's exactly.
+
+    SeedSequence.spawn gives child i the same stream however many siblings it has, so
+    appending a sensor cannot perturb the ones before it. This is what makes G against
+    I a comparison of fusion and not of two different noise realisations.
+    """
+    generate_run(load("G_single_clean"), tmp_path / "g")
+    generate_run(load("I_radar_camera"), tmp_path / "i")
+
+    def radar(run):
+        return [
+            (m.t_s, m.values)
+            for m in read_measurements_jsonl(tmp_path / run / "measurements.jsonl")
+            if m.sensor_id == "radar_0"
+        ]
+
+    assert radar("i") == radar("g")
