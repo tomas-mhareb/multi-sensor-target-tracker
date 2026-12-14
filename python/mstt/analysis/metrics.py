@@ -637,6 +637,9 @@ class MeasurementBaseline:
 def measurement_baseline(run_dir: Path | str) -> MeasurementBaseline:
     """RMSE of the converted radar measurements against truth, before filtering.
 
+    Radar rows only. A camera's pixel column has no range, so it cannot be converted
+    to a position and has no position error; camera rows are skipped (V0.9).
+
     False alarms are skipped and counted, not scored. A false alarm has no true
     position, so there is no error to compute for it -- the baseline is the accuracy of
     the returns that *did* come from a target, which is exactly the figure the filter
@@ -666,6 +669,8 @@ def measurement_baseline(run_dir: Path | str) -> MeasurementBaseline:
     errors = []
     false_alarms = 0
     for measurement in read_measurements_jsonl(run_dir / "measurements.jsonl"):
+        if measurement.frame != "polar":
+            continue
         target_id = key[measurement.meas_id]
         if target_id == FALSE_ALARM_TARGET_ID:
             false_alarms += 1

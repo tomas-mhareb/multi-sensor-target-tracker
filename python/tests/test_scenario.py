@@ -465,3 +465,70 @@ def test_scenario_h_matches_scenario_g_except_for_the_turns():
     assert h.targets[0].state.tolist() == g.targets[0].state.tolist()
     assert h.sensors[0] == g.sensors[0]
     assert g.manoeuvres == () and h.manoeuvres != ()
+
+
+# --- Camera sensors (V0.9) ----------------------------------------------------------
+
+CAMERA_ENTRY = {
+    "id": "camera_0",
+    "type": "camera",
+    "position_m": [-500.0, -50.0],
+    "boresight_deg": 55.0,
+    "focal_length_px": 800.0,
+    "principal_point_px": 640.0,
+    "image_width_px": 1280.0,
+    "update_rate_hz": 10.0,
+    "column_noise_px": 1.5,
+    "detection_probability": 0.95,
+    "false_alarm_rate_per_scan": 0.0,
+    "max_range_m": 1000.0,
+}
+
+
+def test_a_camera_is_parsed_with_its_boresight_in_radians():
+    scenario = Scenario.from_mapping(valid_mapping(seed=1, sensors=[CAMERA_ENTRY]))
+    (camera,) = scenario.sensors
+    assert camera.sensor_id == "camera_0"
+    assert camera.boresight_rad == pytest.approx(math.radians(55.0))
+    assert camera.image_width_px == 1280.0
+    (sensor,) = scenario.build_sensors()
+    assert sensor.SENSOR_TYPE == "camera"
+
+
+def test_a_radar_key_on_a_camera_is_rejected():
+    entry = {**CAMERA_ENTRY, "range_noise_m": 2.0}
+    with pytest.raises(ScenarioError, match="range_noise_m"):
+        Scenario.from_mapping(valid_mapping(seed=1, sensors=[entry]))
+
+
+def test_a_camera_missing_its_intrinsics_is_rejected():
+    entry = {k: v for k, v in CAMERA_ENTRY.items() if k != "focal_length_px"}
+    with pytest.raises(ScenarioError, match="focal_length_px"):
+        Scenario.from_mapping(valid_mapping(seed=1, sensors=[entry]))
+
+
+def test_an_impossible_camera_is_a_configuration_error():
+    entry = {**CAMERA_ENTRY, "principal_point_px": 2000.0}
+    with pytest.raises(ScenarioError, match="principal_point_px"):
+        Scenario.from_mapping(valid_mapping(seed=1, sensors=[entry]))
+
+
+def test_scenario_i_keeps_its_target_in_view_at_a_wide_crossing_angle():
+    """The geometry claims in I_radar_camera.yaml, checked along the whole path.
+
+    The first draft of the scenario was checked only at its start, and its crossing
+    angle fell to 5.6 degrees by the end. This pins the corrected claims.
+    """
+    scenario = Scenario.from_yaml(REPO_ROOT / "config" / "scenarios" / "I_radar_camera.yaml")
+    radar, camera = scenario.sensors
+    crossing, alphas = [], []
+    for state in scenario.build_world().run():
+        (target,) = state.targets
+        to_radar = math.atan2(target.y_m - radar.position_m[1], target.x_m - radar.position_m[0])
+        to_camera = math.atan2(target.y_m - camera.position_m[1], target.x_m - camera.position_m[0])
+        crossing.append(abs((math.degrees(to_radar - to_camera) + 90.0) % 180.0 - 90.0))
+        alphas.append(math.degrees(math.remainder(to_camera - camera.boresight_rad, math.tau)))
+    half_fov = math.degrees(math.atan(640.0 / 800.0))
+    assert min(crossing) > 39.0
+    assert max(abs(a) for a in alphas) < half_fov - 20.0
+    assert min(alphas) < -10.0 and max(alphas) > 10.0  # it crosses the image

@@ -1,0 +1,61 @@
+# Scenario I — scenario G's target and radar, plus a camera. The fusion scenario (V0.9).
+#
+# Everything about the target and the radar is G's, unchanged, so the only difference
+# between a G run and an I run is the camera. That is what lets SYS-011 be measured as
+# a comparison rather than asserted: radar-only against radar-plus-camera on the same
+# truth, the same radar noise draws aside.
+#
+# The camera sits west of the radar, at (-500, -50), looking 55 deg (North-East). Over
+# the run the target crosses the image from 13.2 deg left of the boresight to 14.8 deg
+# right of it, inside the +/-38.7 deg field of view that f_x = 800 and a 1280-column
+# image give, at 269 to 759 m from the camera. The camera's line of sight crosses the
+# radar's at between 39.5 and 86 deg for the whole run. That angle is what makes a
+# bearing-only sensor worth fusing: a camera looking along the radar's line of sight
+# would only re-measure the direction the radar already measures well.
+#
+# (A first draft put the camera at (-160, -400) looking North. Checking the geometry
+# along the path, not just at its start, showed the crossing angle falling to 5.6 deg
+# by the end -- the camera would have added almost nothing for the last third.)
+#
+# Expected, a target and not a result: the radar's cross-range error is r * 1 deg,
+# 6.2 to 7.8 m (the target stays 358 to 447 m from it); the camera's is
+# r * 1.5 cos^2(alpha) / 800, about 0.5 m at the start and 1.3 m at the end. The fused
+# position error should be well below the radar-only error. SYS-011 measures it.
+
+name: I_radar_camera
+description: Scenario G's target and radar with a bearing-only camera. Fusion evaluation.
+
+seed: 20260915
+
+simulation:
+  duration_s: 60.0
+  timestep_s: 0.1
+
+targets:
+  - id: 1
+    position_m: [-400.0, 200.0]
+    velocity_mps: [8.0, 4.0]
+
+sensors:
+  - id: radar_0
+    type: radar
+    position_m: [0.0, 0.0]
+    update_rate_hz: 10.0
+    range_noise_m: 2.0
+    bearing_noise_deg: 1.0
+    detection_probability: 0.95
+    false_alarm_rate_per_scan: 0.0
+    max_range_m: 1000.0
+
+  - id: camera_0
+    type: camera
+    position_m: [-500.0, -50.0]
+    boresight_deg: 55.0
+    focal_length_px: 800.0
+    principal_point_px: 640.0
+    image_width_px: 1280.0
+    update_rate_hz: 10.0
+    column_noise_px: 1.5
+    detection_probability: 0.95
+    false_alarm_rate_per_scan: 0.0
+    max_range_m: 1000.0

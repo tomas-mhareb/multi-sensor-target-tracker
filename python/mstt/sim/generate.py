@@ -7,7 +7,6 @@ summary of what the sensors actually saw.
 
 from __future__ import annotations
 
-import math
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -19,6 +18,7 @@ from mstt.io.measurement_jsonl import (
     write_measurements_jsonl,
 )
 from mstt.io.truth_csv import write_truth_csv
+from mstt.sensors.camera import CameraConfig
 from mstt.sim.scenario import Scenario
 
 
@@ -46,6 +46,17 @@ class RunSummary:
     false_alarms: int
     measurements: int
 
+    cameras: dict[str, dict[str, float | list[float]]] = field(default_factory=dict)
+    """Each camera's pose and intrinsics, keyed by sensor id (V0.9).
+
+    A camera row in measurements.jsonl carries only a pixel column (ADR-022). To
+    model it the tracker needs the camera's position, boresight, focal length,
+    principal point and image width, and the run directory must supply them for the
+    same reason it supplies sensor_positions: a run has to be interpretable without
+    the scenario file that produced it. Machine units: the boresight in radians.
+
+    Empty when a scenario has no camera, so the field is additive.
+    """
     manoeuvre_intervals: dict[int, tuple[dict[str, float], ...]] = field(default_factory=dict)
     """When each target manoeuvred, keyed by target id (V0.4).
 
@@ -108,7 +119,7 @@ def generate_run(scenario: Scenario, out_dir: Path | str) -> RunSummary:
                 continue
 
             scans += 1
-            detection_opportunities += _targets_in_range(state, sensor)
+            detection_opportunities += sensor.detection_opportunities(state)
 
             result = sensor.scan(state, first_meas_id=next_meas_id)
             measurements.extend(result.measurements)
@@ -137,6 +148,11 @@ def generate_run(scenario: Scenario, out_dir: Path | str) -> RunSummary:
         scenario_name=scenario.name,
         seed=scenario.seed,
         sensor_positions={s.sensor_id: tuple(s.position_m) for s in scenario.sensors},
+        cameras={
+            s.sensor_id: s.as_run_summary_entry()
+            for s in scenario.sensors
+            if isinstance(s, CameraConfig)
+        },
         manoeuvre_intervals={
             target_id: tuple(
                 {
@@ -158,19 +174,6 @@ def generate_run(scenario: Scenario, out_dir: Path | str) -> RunSummary:
         missed_detections=detection_opportunities - detections,
         false_alarms=false_alarms,
         measurements=len(measurements),
-    )
-
-
-def _targets_in_range(state, sensor) -> int:
-    """Count targets a sensor could have detected, ignoring detection probability.
-
-    This is the denominator for the measured detection rate. Targets beyond maximum
-    range were never candidates, so counting them would understate sensor
-    performance rather than describe it.
-    """
-    sx, sy = sensor.config.position_m
-    return sum(
-        1 for t in state.targets if math.hypot(t.x_m - sx, t.y_m - sy) <= sensor.config.max_range_m
     )
 
 

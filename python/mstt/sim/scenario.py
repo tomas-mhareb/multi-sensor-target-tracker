@@ -17,12 +17,15 @@ from pathlib import Path
 import numpy as np
 import yaml
 
+from mstt.sensors.camera import CameraConfig, CameraSensor
 from mstt.sensors.radar import RadarConfig, RadarSensor
 from mstt.sim.manoeuvre import ManoeuvreError, ManoeuvrePlan, TurnSegment
 from mstt.sim.target import Target
 from mstt.sim.world import World
 
-SENSOR_BUILDERS = {"radar": RadarConfig}
+SensorConfig = RadarConfig | CameraConfig
+
+SENSOR_BUILDERS = {"radar": RadarConfig, "camera": CameraConfig}
 """Maps a scenario's sensor ``type`` to its configuration class.
 
 Adding a sensor means adding an entry here and a measurement model in the tracker,
@@ -55,7 +58,7 @@ class Scenario:
     description: str
     simulation: SimulationConfig
     targets: tuple[Target, ...]
-    sensors: tuple[RadarConfig, ...] = ()
+    sensors: tuple[SensorConfig, ...] = ()
     seed: int | None = None
     manoeuvres: tuple[tuple[int, ManoeuvrePlan], ...] = ()
     """Manoeuvre schedules as ``(target_id, plan)`` pairs (V0.4).
@@ -172,7 +175,7 @@ class Scenario:
             plans=dict(self.manoeuvres),
         )
 
-    def build_sensors(self) -> list[RadarSensor]:
+    def build_sensors(self) -> list[RadarSensor | CameraSensor]:
         """Construct the scenario's sensors, each with an independent random stream.
 
         Streams are derived from the scenario seed with ``SeedSequence.spawn`` rather
@@ -186,7 +189,9 @@ class Scenario:
 
         streams = np.random.SeedSequence(self.seed).spawn(len(self.sensors))
         return [
-            RadarSensor(config, np.random.default_rng(stream))
+            (RadarSensor if isinstance(config, RadarConfig) else CameraSensor)(
+                config, np.random.default_rng(stream)
+            )
             for config, stream in zip(self.sensors, streams, strict=True)
         ]
 
@@ -257,7 +262,7 @@ def _parse_manoeuvres(raw: object, context: str) -> ManoeuvrePlan:
         raise ScenarioError(f"{context}: {exc}") from exc
 
 
-def _parse_sensor(entry: object, context: str) -> RadarConfig:
+def _parse_sensor(entry: object, context: str) -> SensorConfig:
     """Validate one sensor entry and build its configuration.
 
     Dispatch is on the ``type`` field, so an unrecognized sensor fails at load with
@@ -276,41 +281,63 @@ def _parse_sensor(entry: object, context: str) -> RadarConfig:
             f"supported types are {sorted(SENSOR_BUILDERS)}"
         )
 
-    _check_keys(
-        entry,
-        required={
-            "id",
-            "type",
-            "position_m",
-            "update_rate_hz",
-            "range_noise_m",
-            "bearing_noise_deg",
-            "detection_probability",
-            "false_alarm_rate_per_scan",
-            "max_range_m",
-        },
-        optional=set(),
-        context=context,
-    )
-
-    sensor_id = entry["id"]
+    sensor_id = entry.get("id")
     if not isinstance(sensor_id, str) or not sensor_id.strip():
         raise ScenarioError(f"{context}: 'id' must be a non-empty string")
 
+    common = {"id", "type", "position_m", "update_rate_hz", "detection_probability"}
+    common |= {"false_alarm_rate_per_scan", "max_range_m"}
     try:
-        return RadarConfig(
+        if sensor_type == "radar":
+            _check_keys(
+                entry,
+                required=common | {"range_noise_m", "bearing_noise_deg"},
+                optional=set(),
+                context=context,
+            )
+            return RadarConfig(
+                sensor_id=sensor_id,
+                position_m=_require_pair(entry, "position_m", context),
+                update_rate_hz=_require_float(entry, "update_rate_hz", context),
+                range_noise_m=_require_float(entry, "range_noise_m", context),
+                bearing_noise_deg=_require_float(entry, "bearing_noise_deg", context),
+                detection_probability=_require_float(entry, "detection_probability", context),
+                false_alarm_rate_per_scan=_require_float(
+                    entry, "false_alarm_rate_per_scan", context
+                ),
+                max_range_m=_require_float(entry, "max_range_m", context),
+            )
+        _check_keys(
+            entry,
+            required=common
+            | {
+                "boresight_deg",
+                "focal_length_px",
+                "principal_point_px",
+                "image_width_px",
+                "column_noise_px",
+            },
+            optional=set(),
+            context=context,
+        )
+        return CameraConfig(
             sensor_id=sensor_id,
             position_m=_require_pair(entry, "position_m", context),
+            boresight_deg=_require_float(entry, "boresight_deg", context),
+            focal_length_px=_require_float(entry, "focal_length_px", context),
+            principal_point_px=_require_float(entry, "principal_point_px", context),
+            image_width_px=_require_float(entry, "image_width_px", context),
             update_rate_hz=_require_float(entry, "update_rate_hz", context),
-            range_noise_m=_require_float(entry, "range_noise_m", context),
-            bearing_noise_deg=_require_float(entry, "bearing_noise_deg", context),
+            column_noise_px=_require_float(entry, "column_noise_px", context),
             detection_probability=_require_float(entry, "detection_probability", context),
             false_alarm_rate_per_scan=_require_float(entry, "false_alarm_rate_per_scan", context),
             max_range_m=_require_float(entry, "max_range_m", context),
         )
     except ValueError as exc:
-        # RadarConfig enforces physical validity; re-raise as a configuration error
-        # so the CLI reports it as a user mistake rather than a crash.
+        if isinstance(exc, ScenarioError):
+            raise
+        # The config classes enforce physical validity; re-raise as a configuration
+        # error so the CLI reports it as a user mistake rather than a crash.
         raise ScenarioError(f"{context}: {exc}") from exc
 
 
