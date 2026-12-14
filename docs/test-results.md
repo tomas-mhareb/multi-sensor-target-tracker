@@ -29,10 +29,10 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
-## V0.10 — in progress
+## V0.10 — 2026-12-13
 
 **Branch:** `feature/v0.10-video-detection`
-**Platform:** DEV-1
+**Platform:** DEV-1 (all footage measurements); CI run 49211584204 for the tests
 **What is new:** detection on recorded civilian video, scored in pixels
 ([ADR-025](design-decisions.md)). Detection only: the footage has no radar to start a
 track, and no recorded camera pose.
