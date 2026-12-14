@@ -6,6 +6,8 @@ add_executable(mstt_unit_tests
     unit/test_association.cpp
     unit/test_kalman_filter.cpp
     unit/test_association_golden_vectors.cpp
+    unit/test_camera_golden_vectors.cpp
+    unit/test_camera_model.cpp
     unit/test_kalman_golden_vectors.cpp
     unit/test_logging.cpp
     unit/test_measurement_io.cpp

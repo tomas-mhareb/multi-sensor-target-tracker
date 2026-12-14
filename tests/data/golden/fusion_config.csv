@@ -1,0 +1,14 @@
+key,value
+radar_x_m,0
+radar_y_m,0
+range_noise_m,2
+bearing_noise_deg,1
+camera_x_m,-600
+camera_y_m,-150
+boresight_rad,1
+focal_length_px,800
+principal_point_px,640
+image_width_px,1280
+column_noise_px,1.5
+process_noise_intensity_mps3,0.5
+initial_velocity_sigma_mps,20
