@@ -29,13 +29,14 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
-## V1.0 — in progress
+## V1.0 — 2026-12-14
 
-**Branch:** `feature/v1.0-metrics`
-**Platform:** DEV-1
+**Branch:** `feature/v1.0-metrics` (#40, #41)
+**Platform:** DEV-1 for every measurement and timing; CI run 49228755981 for the tests
 **What is new:** the four figures the specification's section 17 asked for and no
 version had measured: tracking latency, missed targets, the share of measurements
-associated, and processor use (SYS-016).
+associated, and processor use (SYS-016); the 20-seed benchmark of every scenario; the
+dashboard; the architecture and test-plan documents; the demo.
 
 ### Definitions
 
