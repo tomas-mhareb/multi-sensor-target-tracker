@@ -296,29 +296,64 @@ and re-scoring them would turn them into development clips (ADR-025).
 
 ### Choosing a plot
 
-There are three plotting tools, for three different stages. Only one of them works on
-a run that has been tracked, which is why the other two are easy to overlook.
+There are four plotting tools. `plot_truth` and `plot_run` need only the simulator's
+output; `plot_tracks` and the dashboard need `tracks.jsonl`, so the tracker must have
+run first.
 
 | Command | Shows | Use it when |
 |---|---|---|
-| `python -m mstt.viz.plot_truth --run <dir>` | Ground truth, one colour per target, sensors marked | The targets themselves are the subject. The only readable option for a many-target scenario such as `C_multi_target` |
-| `python -m mstt.viz.plot_run --run <dir>` | Truth with measurements and false alarms overlaid, plus a zoom inset | Checking the **sensor** model: how noisy the detections are, where the radar missed, how much clutter there is. Works on scenarios that cannot yet be tracked, such as `B`, `E` and `F` |
-| `python -m mstt.viz.plot_tracks --run <dir>` | Three panels: trajectory, position error against the filter's own 1σ, and NIS against time | Checking the **filter**. Requires `tracks.jsonl`, so only after the tracker has run |
-
-So for the two trackable scenarios:
+| `python -m mstt.viz.plot_truth --run <dir>` | Ground truth, one colour per target, sensors marked | The targets themselves are the subject |
+| `python -m mstt.viz.plot_run --run <dir>` | Truth with measurements and false alarms overlaid, plus a zoom inset | Checking the **sensor** model: how noisy the detections are, where the radar missed, how much clutter there is |
+| `python -m mstt.viz.plot_tracks --run <dir>` | Three panels: trajectory, position error against the filter's own 1σ, and NIS against time | Checking the **filter**, over the whole run at once |
+| `python -m mstt.viz.dashboard --run <dir>` | An animation and a still: truth, detections, camera lines of sight, every track with its ID, velocity arrow and 95% covariance ellipse, plus a zoom that follows one target (V1.0) | **Showing** a run, or watching how tracks are born, held and deleted |
 
 ```bash
 .venv/bin/python -m mstt.viz.plot_tracks --run data/runs/H_manoeuvring
 ```
 
-And for a scenario the tracker cannot handle yet:
+#### The dashboard (V1.0)
 
 ```bash
-.venv/bin/python -m mstt.sim.run --scenario config/scenarios/F_false_alarms.yaml && .venv/bin/python -m mstt.viz.plot_run --run data/runs/F_false_alarms
+.venv/bin/python -m mstt.viz.dashboard --run data/runs/C_multi_target
+```
+
+Writes `dashboard.gif` and `dashboard.png` into the run directory; about a minute for
+a 60-second run. By default the GIF plays at 5× real time, 10 frames a second, so
+each frame covers 0.5 s of the run. `--speed`, `--fps`, `--start`, `--end` and
+`--still-at` change that, `--follow N` zooms on target `N`, and `--no-gif` writes the
+still alone in a few seconds.
+
+What it draws, and what it deliberately does not:
+
+- **The ellipse is a 95% region, drawn to scale.** Not "2σ", which in two dimensions
+  holds only 86.5%. In the scene panel a confirmed track's ellipse is a few pixels
+  across, which is the truth about the filter, so the zoom panel shows it instead.
+- **Every detection looks the same.** The dashboard does not read the evaluation key,
+  so false alarms are not marked: it shows what the tracker was given.
+- **The scene includes every detection,** so in `F_false_alarms` it spans the radar's
+  whole coverage and the tentative tracks that clutter starts there are in view.
+- **A camera detection is a line,** from the camera along the bearing its pixel column
+  implies: a column fixes a direction, never a range.
+- **The zoom caption** names the confirmed track nearest the followed target, its
+  error, and whether the truth lies inside its ellipse. A perfectly consistent filter
+  would say "inside" 95% of the time. Measured on the default runs, over confirmed
+  estimates after 5 s: **98-99%** in G, C, F and I, where the filter is underconfident
+  in straight flight (mean NEES 1.87 in G, against 4.0), and **85%** in H, where it is
+  overconfident in turns -- SYS-014's finding, visible frame by frame. Consecutive
+  frames are correlated, so these describe the picture; SYS-014's NEES is the test.
+
+The figures in the README are regenerated with:
+
+```bash
+.venv/bin/python -m mstt.viz.dashboard --run data/runs/C_multi_target --gif docs/figures/v1.0-dashboard.gif --still data/runs/C_multi_target/dashboard.png
 ```
 
 ```bash
-.venv/bin/python -m mstt.sim.run --scenario config/scenarios/C_multi_target.yaml && .venv/bin/python -m mstt.viz.plot_truth --run data/runs/C_multi_target
+.venv/bin/python -m mstt.viz.dashboard --run data/runs/I_radar_camera --no-gif --still docs/figures/v1.0-dashboard-fusion.png --still-at 30
+```
+
+```bash
+.venv/bin/python -m mstt.viz.dashboard --run data/runs/F_false_alarms --no-gif --still docs/figures/v1.0-dashboard-clutter.png --still-at 30
 ```
 
 ### What each run directory contains
@@ -337,6 +372,7 @@ And for a scenario the tracker cannot handle yet:
 | `tracks.png` | `plot_tracks` | Trajectory, position error, NIS against time |
 | `run.png` | `plot_run` | Truth with measurements and clutter overlaid |
 | `truth.png` | `plot_truth` | Ground truth alone, one colour per target |
+| `dashboard.gif`, `dashboard.png` | `dashboard` | The animated run and one frame of it (V1.0) |
 
 `data/` is git-ignored. Everything in it is reproducible from `config/`.
 
