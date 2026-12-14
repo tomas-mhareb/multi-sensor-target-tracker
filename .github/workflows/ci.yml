@@ -99,7 +99,7 @@ jobs:
 
   docker:
     # The image in docker/Dockerfile builds and passes everything CI passes: the C++
-    # and Python unit tests and all seven scenarios (ADR-007, V0.8.1). Without this
+    # and Python unit tests and all eight scenarios (ADR-007, V0.8.1). Without this
     # job nothing would notice the image rotting, because the development machine
     # has no Docker to build it on.
     name: Docker image builds and passes
@@ -175,7 +175,7 @@ jobs:
         run: ./build/apps/tracker --version
 
       # The whole pipeline, on the platform CON-002 requires: simulate in Python,
-      # track in C++, score in Python, for all seven scenarios. The script says what
+      # track in C++, score in Python, for all eight scenarios. The script says what
       # each scenario exercises; it is shared with the Docker image.
       - name: Set up Python for the simulator and the scorer
         uses: actions/setup-python@v7

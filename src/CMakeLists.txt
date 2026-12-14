@@ -59,7 +59,7 @@ target_include_directories(mstt_io PUBLIC ${PROJECT_SOURCE_DIR}/include)
 # headers, so nothing downstream has to compile a 25,000-line header, and the parser
 # can be replaced without touching a single consumer.
 target_link_libraries(mstt_io
-    PUBLIC mstt::core
+    PUBLIC mstt::core mstt::sensors
     PRIVATE nlohmann_json::nlohmann_json)
 
 mstt_set_target_warnings(mstt_io)

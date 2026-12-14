@@ -252,7 +252,7 @@ after processing one measurement. This is the file every metric is computed from
 | `sensor_id` | Which sensor produced that measurement |
 | `state` | The estimate: position in metres, velocity in metres per second |
 | `covariance` | The full symmetric 4x4 P, row-major, in state order `[x, y, vx, vy]` |
-| `nis` | `nu' S^-1 nu` for an `update` row; **zero and meaningless on an `init` row** |
+| `nis` | `nu' S^-1 nu` for an `update` row; **zero and meaningless on an `init` row**. Its degrees of freedom are the measurement's dimension: 2 for a radar row, **1 for a camera row** (V0.9), so NIS is only ever averaged within one sensor |
 
 `kind` exists because an `init` row carries no innovation. Including its NIS in the
 SYS-006 statistic would add a value that is not a sample of the chi-squared

@@ -8,14 +8,37 @@
 
 namespace mstt::tracking {
 
-double gate_threshold(const double probability) {
+double gate_threshold(const double probability, const int degrees_of_freedom) {
     if (!(probability > 0.0) || !(probability < 1.0)) {
         throw std::invalid_argument("probability must lie in (0, 1), got " +
                                     std::to_string(probability));
     }
-    // Closed form for two degrees of freedom; see the header for why no iteration is
-    // needed on this side.
-    return -2.0 * std::log(1.0 - probability);
+    if (degrees_of_freedom == 2) {
+        // Closed form; see the header.
+        return -2.0 * std::log(1.0 - probability);
+    }
+    if (degrees_of_freedom != 1) {
+        throw std::invalid_argument("gate_threshold supports 1 or 2 degrees of freedom, got " +
+                                    std::to_string(degrees_of_freedom));
+    }
+    // Bisection on F(x) = erf(sqrt(x / 2)), bracket doubled until it holds p, as in
+    // the Python reference.
+    const auto cdf = [](const double x) { return std::erf(std::sqrt(x / 2.0)); };
+    double low = 0.0;
+    double high = 2.0;
+    while (cdf(high) < probability) {
+        high *= 2.0;
+    }
+    constexpr int kHalvings = 200;
+    for (int halving = 0; halving < kHalvings; ++halving) {
+        const double mid = 0.5 * (low + high);
+        if (cdf(mid) < probability) {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    return 0.5 * (low + high);
 }
 
 Eigen::MatrixXd association_cost(const Eigen::MatrixXd& nis_values,
@@ -55,10 +78,10 @@ GatedCosts gated_cost_matrix(const Eigen::MatrixXd& nis_values, const double thr
     const Eigen::Index columns = nis_values.cols();
 
     if (cost_values.rows() != rows || cost_values.cols() != columns) {
-        throw std::invalid_argument(
-            "cost_values is " + std::to_string(cost_values.rows()) + "x" +
-            std::to_string(cost_values.cols()) + ", expected " + std::to_string(rows) + "x" +
-            std::to_string(columns) + " to match nis_values");
+        throw std::invalid_argument("cost_values is " + std::to_string(cost_values.rows()) + "x" +
+                                    std::to_string(cost_values.cols()) + ", expected " +
+                                    std::to_string(rows) + "x" + std::to_string(columns) +
+                                    " to match nis_values");
     }
 
     GatedCosts result;

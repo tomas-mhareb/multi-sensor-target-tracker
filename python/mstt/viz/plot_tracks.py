@@ -106,7 +106,12 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
     # displacement the moment one did not.
     sensors = read_sensor_positions_for_plot(run_dir)
     measurements_xy = []
+    polar_sensors = set()
     for measurement in read_measurements_jsonl(run_dir / "measurements.jsonl"):
+        # Only a polar return is a point. A camera's pixel column has no range (V0.9).
+        if measurement.frame != "polar":
+            continue
+        polar_sensors.add(measurement.sensor_id)
         local = polar_to_cartesian(measurement.values["range_m"], measurement.values["bearing_rad"])
         origin = sensors.get(measurement.sensor_id, (0.0, 0.0))
         measurements_xy.append((local[0] + origin[0], local[1] + origin[1]))
@@ -116,7 +121,17 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
     # rows of confirmed tracks. Including tentative rows would put the filter's
     # performance against clutter on the same axes as its performance against targets.
     gate_probability = read_tracker_config(run_dir).gate_probability
-    nis_rows = [e for e in estimates if e.is_update and e.is_confirmed]
+    #
+    # And only the two-dimensional (radar) sensors, because the bounds and the expected
+    # mean drawn below are the 2-dof ones. A camera's NIS has one degree of freedom
+    # (V0.9); drawn against these lines it would look overconfident when it is not.
+    # Per-sensor NIS is in metrics.json under consistency_by_sensor.
+    nis_rows = [
+        e for e in estimates if e.is_update and e.is_confirmed and e.sensor_id in polar_sensors
+    ]
+    other_updates = sum(
+        1 for e in estimates if e.is_update and e.is_confirmed and e.sensor_id not in polar_sensors
+    )
     times = np.array([e.t_s for e in nis_rows])
     nis = np.array([e.nis for e in nis_rows])
     lower, upper = chi_squared_two_dof_interval(0.95)
@@ -255,7 +270,8 @@ def plot_tracks(run_dir: Path, output: Path | None = None) -> Path:
         s=7,
         color=ESTIMATE_COLOUR,
         alpha=0.7,
-        label=f"NIS ({len(nis_rows)} confirmed updates)",
+        label=f"radar NIS ({len(nis_rows)} confirmed updates"
+        + (f"; {other_updates} camera updates not shown, 1 dof)" if other_updates else ")"),
     )
     ax.axhline(upper, color=BOUND_COLOUR, linestyle="--", linewidth=1.0)
     ax.axhline(lower, color=BOUND_COLOUR, linestyle="--", linewidth=1.0, label="95% bounds")

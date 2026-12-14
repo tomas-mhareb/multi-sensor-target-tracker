@@ -222,10 +222,10 @@ stops at `max_tracks`, and the app still exits non-zero -- now when **no track e
 confirmed**, which means every row of the output describes a candidate the tracker
 never believed.
 
-To run all seven and score them:
+To run all eight and score them:
 
 ```bash
-for s in B_single_noisy C_multi_target D_crossing E_missed_detections F_false_alarms G_single_clean H_manoeuvring; do .venv/bin/python -m mstt.sim.run --scenario "config/scenarios/$s.yaml" && ./build/apps/tracker --run "data/runs/$s" && .venv/bin/python -m mstt.analysis.evaluate --run "data/runs/$s"; done
+for s in B_single_noisy C_multi_target D_crossing E_missed_detections F_false_alarms G_single_clean H_manoeuvring I_radar_camera; do .venv/bin/python -m mstt.sim.run --scenario "config/scenarios/$s.yaml" && ./build/apps/tracker --run "data/runs/$s" && .venv/bin/python -m mstt.analysis.evaluate --run "data/runs/$s"; done
 ```
 
 ### Choosing a plot
@@ -500,7 +500,7 @@ gh run watch
 | Job | Steps |
 |---|---|
 | **Python lint and unit tests** | `ruff check`, `ruff format --check`, `pytest`, simulator smoke test |
-| **C++ build and unit tests (release)** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then `scripts/end_to_end.sh`: all seven trackable scenarios simulated, tracked, and scored |
+| **C++ build and unit tests (release)** | CMake configure with `-Werror`, build, `ctest`, `tracker --version`, then `scripts/end_to_end.sh`: all eight trackable scenarios simulated, tracked, and scored |
 | **C++ build and unit tests (sanitizers)** | The same steps on a Debug build with ASan, UBSan, and leak detection (V0.8.1) |
 | **C++ static analysis (clang-tidy)** | clang-tidy 21.1.1 over every C++ source; any finding fails (V0.8.1) |
 | **Docker image builds and passes** | Builds `docker/Dockerfile` and runs its default command: both test suites and all seven scenarios (V0.8.1) |

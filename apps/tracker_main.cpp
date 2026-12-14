@@ -31,8 +31,10 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <map>
 #include <numeric>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -187,8 +189,9 @@ int run(const Options& options) {
     }
     mstt::logging::Logger logger(log_file, options.log_level);
 
-    mstt::tracking::MultiTargetTracker tracker(
-        options.tracker, mstt::io::read_sensor_positions(summary_path), &logger);
+    mstt::tracking::MultiTargetTracker tracker(options.tracker,
+                                               mstt::io::read_sensor_positions(summary_path),
+                                               mstt::io::read_cameras(summary_path), &logger);
     mstt::io::MeasurementReader reader(measurements_path);
     mstt::io::TrackWriter writer(options.out_path);
 
@@ -218,8 +221,10 @@ int run(const Options& options) {
     // the filter's cycle. Simulation time and wall-clock time stay strictly separate
     // (docs/conventions.md section 4).
     std::vector<double> cycle_us;
-    double nis_total = 0.0;
-    long long nis_samples = 0;
+    // Per sensor, because a radar's NIS has two degrees of freedom and a camera's one
+    // (V0.9): a pooled mean has an expectation that depends on the mix of sensors and
+    // describes neither. On I_radar_camera it read 1.48.
+    std::map<std::string, std::pair<double, long long>> nis_by_sensor;
     double last_scan_t_s = 0.0;
 
     // The unit of work is a scan, not a measurement: association is a decision about
@@ -243,8 +248,9 @@ int run(const Options& options) {
         cycle_us.push_back(std::chrono::duration<double, std::micro>(finished - started).count());
         for (const mstt::io::TrackRecord& record : records) {
             if (record.kind == "update") {
-                nis_total += record.nis;
-                ++nis_samples;
+                auto& [total, samples] = nis_by_sensor[record.sensor_id];
+                total += record.nis;
+                ++samples;
             }
             writer.write(record);
         }
@@ -281,11 +287,18 @@ int run(const Options& options) {
                            static_cast<double>(cycle_us.size());
 
     std::cout << "measurements read : " << reader.count() << "\n"
-              << "track records     : " << writer.count() << "\n"
-              << "mean NIS          : " << std::fixed << std::setprecision(4)
-              << (nis_samples > 0 ? nis_total / static_cast<double>(nis_samples) : 0.0) << " over "
-              << nis_samples << " updates\n"
-              << "scans             : " << cycle_us.size() << "\n"
+              << "track records     : " << writer.count() << "\n";
+    for (const auto& [sensor_id, sums] : nis_by_sensor) {
+        std::cout << "mean NIS          : " << std::fixed << std::setprecision(4)
+                  << sums.first / static_cast<double>(sums.second) << " over " << sums.second
+                  << " updates from " << sensor_id << "\n";
+    }
+    if (tracker.camera_updates() > 0 || tracker.camera_measurements_unassociated() > 0) {
+        std::cout << "camera            : " << tracker.camera_updates() << " updates, "
+                  << tracker.camera_measurements_unassociated()
+                  << " measurements discarded (a camera never initiates a track)\n";
+    }
+    std::cout << "scans             : " << cycle_us.size() << "\n"
               << "tracks            : " << tracker.confirmed_track_count() << " confirmed of "
               << tracker.track_count() << " held; " << tracker.tracks_initiated() << " initiated, "
               << tracker.tracks_confirmed() << " confirmed, " << tracker.tracks_deleted()

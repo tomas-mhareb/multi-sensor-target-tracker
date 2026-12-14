@@ -5,6 +5,7 @@
 #include "mstt/io/Measurement.hpp"
 #include "mstt/io/TrackWriter.hpp"
 #include "mstt/logging/Logger.hpp"
+#include "mstt/sensors/CameraMeasurementModel.hpp"
 #include "mstt/tracking/Association.hpp"
 #include "mstt/tracking/KalmanFilter.hpp"
 #include "mstt/tracking/TrackLifecycle.hpp"
@@ -63,6 +64,15 @@
 /// tentative track would starve while its own detections initiated fresh tracks beside
 /// it, and it could never confirm. Status governs what is reported and what is
 /// deleted, never what may be associated.
+///
+/// **A camera refines tracks; it never starts, confirms or deletes one (V0.9,
+/// ADR-023).** A pixel column fixes a line of sight with no range, so it cannot place
+/// a new track, and every track anywhere along that line matches it equally, so it is
+/// weak evidence that a track exists. Camera frames therefore update the state of the
+/// tracks the camera can see and leave every lifecycle counter alone: M, N and K stay
+/// counted in the initiating sensor's scans, which is the unit ADR-020 measured them
+/// in. Tracks the camera cannot see -- behind it, or projecting outside the image --
+/// are left out of the camera's association entirely rather than gated out of it.
 ///
 /// **Every track reaches the output, carrying its status.** SYS-012's false-track
 /// count cannot be computed from a file that has already hidden the false tracks.
@@ -138,8 +148,11 @@ public:
     /// @throws std::invalid_argument if the lifecycle configuration cannot confirm a
     ///         track -- validated here rather than on first use, so a bad M/N/K is
     ///         reported before a run begins instead of after it has produced nothing.
+    /// @param cameras Each camera's pose and intrinsics, keyed by sensor id (V0.9).
+    ///        Empty for a radar-only run.
     MultiTargetTracker(MultiTargetTrackerConfig config,
                        std::map<std::string, core::CartesianPoint> sensor_positions,
+                       std::map<std::string, sensors::PinholeCamera> cameras = {},
                        logging::Logger* logger = nullptr);
 
     /// Run one association-and-update cycle over a scan.
@@ -158,9 +171,12 @@ public:
     ///         measurement, and a `delete` for each track whose life ended here. A
     ///         track given a measurement and then deleted on the same scan produces
     ///         both, which is the honest account of what happened to it.
+    /// A camera scan (V0.9) updates the tracks it can see and nothing else: no track
+    ///         is initiated from it and no lifecycle counter moves; see ADR-023.
+    ///
     /// @throws std::invalid_argument if the scan mixes timestamps or sensors, if a
-    ///         measurement is not a polar radar measurement, or if the sensor's
-    ///         position is unknown.
+    ///         measurement is neither a polar radar measurement nor an image-column
+    ///         camera measurement, or if the sensor's position or camera is unknown.
     /// @throws std::runtime_error if the track ceiling is reached.
     std::vector<io::TrackRecord> process_scan(const std::vector<io::Measurement>& scan);
 
@@ -184,17 +200,32 @@ public:
         return tracks_deleted_unconfirmed_;
     }
 
+    /// Radar measurements no track took, each of which initiated a track.
     [[nodiscard]] long long measurements_unassociated() const noexcept {
         return measurements_unassociated_;
+    }
+
+    /// Camera measurements that updated a track (V0.9).
+    [[nodiscard]] long long camera_updates() const noexcept { return camera_updates_; }
+
+    /// Camera measurements no visible track took (V0.9). Discarded, not initiated:
+    /// clutter, a target with no track yet, or a detection beyond every gate.
+    [[nodiscard]] long long camera_measurements_unassociated() const noexcept {
+        return camera_measurements_unassociated_;
     }
 
     [[nodiscard]] const std::vector<Track>& tracks() const noexcept { return tracks_; }
 
 private:
     [[nodiscard]] core::CartesianPoint sensor_position(const std::string& sensor_id) const;
+    [[nodiscard]] const sensors::PinholeCamera& camera(const std::string& sensor_id) const;
+    void predict_tracks_to(double t_s);
+    std::vector<io::TrackRecord> process_camera_scan(const std::vector<io::Measurement>& scan,
+                                                     const sensors::PinholeCamera& camera);
 
     MultiTargetTrackerConfig config_;
     std::map<std::string, core::CartesianPoint> sensor_positions_;
+    std::map<std::string, sensors::PinholeCamera> cameras_;
     logging::Logger* logger_ = nullptr;
     std::vector<Track> tracks_;
     int next_track_id_ = 1;
@@ -203,6 +234,8 @@ private:
     long long tracks_deleted_ = 0;
     long long tracks_deleted_unconfirmed_ = 0;
     long long measurements_unassociated_ = 0;
+    long long camera_updates_ = 0;
+    long long camera_measurements_unassociated_ = 0;
 };
 
 /// Split a time-ordered measurement stream into scans.

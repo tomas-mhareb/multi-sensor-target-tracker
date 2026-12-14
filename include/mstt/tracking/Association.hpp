@@ -75,14 +75,23 @@ inline constexpr int kUnassigned = -1;
 /// One-sided: a measurement agreeing with the prediction better than expected is not
 /// suspicious, so only the upper tail gates.
 ///
-/// For two degrees of freedom the chi-squared quantile is closed form,
-/// `-2 ln(1 - p)`, so unlike the Python reference -- which supports any even number
-/// of degrees of freedom for the four-dimensional NEES statistic and bisects a series
-/// to get there -- no iteration is needed here. The engine only ever gates a
-/// two-dimensional position measurement.
+/// The degrees of freedom are the measurement's dimension, because the NIS of a
+/// correct measurement is chi-squared with that many. Two for a converted radar
+/// position; **one for a camera's pixel column (V0.9)**. Gating a column against the
+/// two-dimensional threshold would be a looser gate than configured: at p = 0.999 it
+/// is 13.82 where the right value is 10.83, which admits a correct measurement with
+/// probability 0.99980 rather than 0.999.
 ///
-/// @throws std::invalid_argument if the probability does not lie in (0, 1).
-[[nodiscard]] double gate_threshold(double probability = kDefaultGateProbability);
+/// Two degrees of freedom have the closed form `-2 ln(1 - p)`, unchanged since V0.5.
+/// One degree of freedom is the square of a standard normal, so `F(x) = erf(sqrt(x/2))`
+/// and the quantile is found by bisecting it -- the same method and the same 200
+/// halvings as python/mstt/tracking/kalman.py, using the standard library's erf on
+/// both sides.
+///
+/// @throws std::invalid_argument if the probability does not lie in (0, 1), or if the
+///         degrees of freedom are not 1 or 2.
+[[nodiscard]] double gate_threshold(double probability = kDefaultGateProbability,
+                                    int degrees_of_freedom = kGateDof);
 
 /// A cost matrix with its admissibility mask.
 struct GatedCosts {
