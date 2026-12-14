@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from mstt.analysis.association import AssociationMetrics, association_metrics
 from mstt.analysis.continuity import ContinuityMetrics, continuity_metrics
 from mstt.io.measurement_jsonl import (
     FALSE_ALARM_TARGET_ID,
@@ -759,6 +760,9 @@ class RunMetrics:
     continuity: ContinuityMetrics
     """SYS-012's track continuity and false-track count, from measurement provenance
     (V0.8, ADR-019). Simulation only: it needs the evaluation key."""
+    association: AssociationMetrics
+    """Time to confirm, missed targets and association rates, from the same provenance
+    (V1.0). Simulation only, for the same reason."""
     estimate_count: int
     update_count: int
     settling_s: float
@@ -793,6 +797,7 @@ class RunMetrics:
         data = asdict(self)
         # The headline figures are properties, which asdict does not see.
         data["continuity"] = self.continuity.as_dict()
+        data["association"] = self.association.as_dict()
         data["consistency"]["meets_sys_006"] = self.consistency.meets_sys_006
         for sensor_id, block in self.consistency_by_sensor.items():
             data["consistency_by_sensor"][sensor_id]["meets_sys_006"] = block.meets_sys_006
@@ -854,6 +859,10 @@ def evaluate_run(
         for phase in phases
     )
 
+    key = read_measurement_truth_csv(run_dir / "measurement_truth.csv")
+    continuity = continuity_metrics(estimates, key)
+    times = {m.meas_id: m.t_s for m in read_measurements_jsonl(run_dir / "measurements.jsonl")}
+
     confirmed_ids = {e.track_id for e in estimates if e.is_confirmed}
     run_scans = {round(e.t_s, TIME_DECIMALS) for e in estimates}
     scored_scans = {
@@ -869,9 +878,8 @@ def evaluate_run(
         unassigned_confirmed_tracks=len(confirmed_ids - set(assignment)),
         initiated_track_count=len({e.track_id for e in estimates}),
         scored_scan_fraction=(len(scored_scans) / len(run_scans)) if run_scans else 0.0,
-        continuity=continuity_metrics(
-            estimates, read_measurement_truth_csv(run_dir / "measurement_truth.csv")
-        ),
+        continuity=continuity,
+        association=association_metrics(estimates, key, times, continuity),
         estimate_count=len(estimates),
         update_count=sum(1 for estimate in estimates if estimate.is_update),
         settling_s=settling_s,

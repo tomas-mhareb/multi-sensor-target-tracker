@@ -29,6 +29,70 @@ and any figure quoted without a platform label should be treated as unverified.
 
 ---
 
+## V1.0 — in progress
+
+**Branch:** `feature/v1.0-metrics`
+**Platform:** DEV-1
+**What is new:** the four figures the specification's section 17 asked for and no
+version had measured: tracking latency, missed targets, the share of measurements
+associated, and processor use (SYS-016).
+
+### Definitions
+
+From the same provenance join as continuity ([ADR-019](design-decisions.md)), so
+simulation only:
+
+- **Time to confirm** (tracking latency): from a target's first detection to the first
+  of its detections taken by a confirmed track *credited with that target*. Credited,
+  not merely confirmed: where two targets cross, one's first detection can go to the
+  other's confirmed track, and counting it would report zero latency for a
+  mis-association.
+- **Missed target:** detected, never taken by its own confirmed track.
+- **Associated / correctly associated:** target detections taken by any confirmed
+  track / by the one credited with their target. The difference is mis-association.
+- **False alarms associated:** false alarms taken by a confirmed track.
+
+From the tracker, in `timing.json` ([conventions 6.8](conventions.md)), kept out of
+every reproducible file:
+
+- **p95 cycle time:** nearest-rank 95th percentile of one update cycle, wall clock.
+- **Core share:** processor time from first read to end of stream, I/O included,
+  over the simulated time covered.
+
+### Results: one run per scenario, default seed
+
+| Scenario | Targets | Missed | To confirm, mean / max | Associated | Correctly | False alarms taken | p95 cycle | Core share |
+|---|---|---|---|---|---|---|---|---|
+| G_single_clean | 1 | 0 | 0.20 / 0.20 s | 99.65% | 99.65% | — | 3.9 us | 0.025% |
+| H_manoeuvring | 1 | 0 | 0.20 / 0.20 s | 99.65% | 99.65% | — | 3.6 us | 0.023% |
+| D_crossing | 2 | 0 | 0.20 / 0.20 s | 99.48% | 98.96% | — | 5.1 us | 0.046% |
+| C_multi_target | 10 | 0 | 0.20 / 0.20 s | 99.60% | 99.60% | — | 16.4 us | 0.207% |
+| B_single_noisy | 1 | 0 | 0.20 / 0.20 s | 99.65% | 99.65% | 0.00% | 16.1 us | 0.047% |
+| E_missed_detections | 1 | 0 | 0.30 / 0.30 s | 99.42% | 99.42% | — | 3.6 us | 0.014% |
+| F_false_alarms | 1 | 0 | 0.20 / 0.20 s | 99.50% | 99.50% | 0.00% | 46.9 us | 0.174% |
+| I_radar_camera | 1 | 0 | 0.20 / 0.20 s | 99.65% | 99.65% | — | 11.4 us | 0.053% |
+
+("—": the scenario has no false alarms. The timing columns are one run each on DEV-1
+and vary from run to run; the 20-seed benchmark replaces this table.)
+
+**The latency is the confirmation rule, and nothing else.** The radar reports every
+0.1 s and a track confirms on its third hit (M = 3), so the soonest a target can be
+confirmed is two scans after its first detection: 0.2 s, which every scenario reaches
+except E. E misses 40% of detections, and one of its first three was missed, so it
+took one scan more. That delay is the price of reporting no clutter track in F, where 80% of
+measurements are false.
+
+**The detections not associated are the ones a tentative track takes.** Two per
+target in G: 2 of 570 is 0.35%, which is the whole of the gap to 100%.
+
+**D_crossing is the only run where "associated" and "correctly" differ**: 4 of its
+770 detections (0.52%) went to the other target's confirmed track, all between 19.2
+and 20.5 s, around the crossing at 20.0 s where the targets are 0 m apart. Two per
+target, each a switch away and a switch back: that is all four of each target's
+identity switches, the same event counted from the other side.
+
+---
+
 ## V0.10 — 2026-12-13
 
 **Branch:** `feature/v0.10-video-detection`

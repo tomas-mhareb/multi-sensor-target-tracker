@@ -51,6 +51,7 @@ mstt_enable_sanitizers(mstt_sensors)
 add_library(mstt_io
     io/MeasurementReader.cpp
     io/RunSummary.cpp
+    io/RunTiming.cpp
     io/TrackWriter.cpp
     io/UdpMeasurementReceiver.cpp)
 add_library(mstt::io ALIAS mstt_io)
