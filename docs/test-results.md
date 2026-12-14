@@ -188,6 +188,34 @@ cycles are outliers set by whatever else the machine is doing -- one `scripts/de
 run of C_multi_target saw 426 us -- so the margin is quoted from the largest seen:
 **19× under the 10 ms budget**.
 
+### Completion criteria (spec section 35)
+
+Audited 2026-12-14 at `e26d577`, CI run 49228755981 green on all five jobs: 1126
+Python and 249 C++ tests, all eight scenarios end to end, three over UDP.
+
+| Criterion | Evidence | Met |
+|---|---|---|
+| C++ project builds cleanly | CI release build with `-Werror` on GCC; clang-tidy, no findings | Yes |
+| Linux is supported | Every CI job runs on ubuntu-26.04 (CON-002) | Yes |
+| Target simulator works | SYS-001, SYS-002, SYS-013 | Yes |
+| Radar simulator works; noisy measurements produced | SYS-004 | Yes |
+| Kalman tracker works | SYS-005, SYS-006; 2.80-5.44× better than its measurements, 160 of 160 runs | Yes; SYS-014 **open** (overconfident in turns) |
+| Multi-object tracking works | C_multi_target: 10 targets, none missed in 20 runs | Yes |
+| Data association works | 98.54-99.62% of target detections to the correct track, by scenario | Yes |
+| Track management works | SYS-008; F: 4 false tracks in 20 runs, each deleted within 0.4 s | Yes |
+| At least two sensor types | SYS-011: radar and camera fused into one track state | Yes |
+| Automated tests pass; GitHub Actions works | SYS-010, run 49228755981 | Yes |
+| Simulation scenarios are reproducible | SYS-003; the benchmark re-run reproduced every accuracy figure exactly | Yes |
+| Performance metrics are calculated | SYS-012, SYS-016; the benchmark | Yes |
+| Graphs demonstrate tracker performance | `v1.0-benchmark.png`, the dashboard, the fusion study | Yes |
+| Documentation exists | All five documents of section 25, plus conventions, runbook and demo | Yes |
+| README exists | Section 30's structure | Yes |
+| Architecture diagram exists | Three Mermaid diagrams in `architecture.md`, checked rendering on GitHub | Yes |
+| Demo exists | `scripts/demo.sh` runs end to end; the walkthrough script is in `demo.md` | Script yes; **the narrated recording is still to be made** |
+| Code is organized professionally | Lint and clang-tidy clean; empty scaffold directories removed | Yes |
+| Results are reproducible | Every figure has its command in the runbook | Yes |
+| I can explain the important engineering decisions | 25 ADRs | **Only the author can judge this one** |
+
 ---
 
 ## V0.10 — 2026-12-13

@@ -31,7 +31,7 @@ re-checked if a later version changes it.
 | 0:32 | The full animation, ten targets | "Ten targets at once. Each detection is matched to a track by a global assignment, and tracks are confirmed and deleted automatically. On my laptop that takes about sixteen microseconds per update." | Benchmark timing, C_multi_target: 15.9 µs mean cycle, DEV-1 |
 | 0:44 | `docs/figures/v1.0-dashboard-fusion.png` | "Adding a camera, which measures direction but not range, cuts position error by a quarter." | V0.9 fusion study: 0.743 ± 0.012 of radar-only, 40 seeds |
 | 0:52 | `docs/figures/v1.0-dashboard-clutter.png` | "With eighty per cent of detections false, it still holds the one real target." | Benchmark, F_false_alarms: the target confirmed in 20 of 20 runs |
-| 0:58 | A green GitHub Actions run, then `docs/test-plan.md` | "Over thirteen hundred tests run on Linux on every pull request, the C++ again under memory sanitizers, and every requirement traces to its tests." | README Testing section: 1318 tests |
+| 0:58 | A green GitHub Actions run, then `docs/test-plan.md` | "Over thirteen hundred tests run on Linux on every pull request, the C++ again under memory sanitizers, and every requirement traces to its tests." | README Testing section: 1375 tests |
 | 1:08 | `docs/figures/v1.0-benchmark.png` | "Every number is measured, over eight scenarios and twenty seeds each. And the limits are written down too: in sharp turns, the filter is overconfident." | Benchmark; SYS-014, open |
 | 1:18 | The README | "The code, the tests and the results are all in the repository." | |
 

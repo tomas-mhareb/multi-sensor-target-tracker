@@ -547,10 +547,10 @@ git show v<X.Y.Z>:CMakeLists.txt | grep VERSION && git show v<X.Y.Z>:python/pypr
 
 ### Current status
 
-**Running and green since 2026-12-13.** Latest: run 49225423498 on
-`feature/v1.0-metrics` at `01284d5`, 2026-12-14. Five jobs pass on ubuntu-26.04:
-1062 Python cases, with the 7 that need the compiled tracker skipped there and run in
-the Docker job, which passes all 1069; 249 C++ cases plus all eight trackable scenarios end to end and
+**Running and green since 2026-12-13.** Latest: run 49228755981 on
+`feature/v1.0-metrics` at `e26d577`, 2026-12-14. Five jobs pass on ubuntu-26.04:
+1119 Python cases, with the 7 that need the compiled tracker skipped there and run in
+the Docker job, which passes all 1126; 249 C++ cases plus all eight trackable scenarios end to end and
 three of them over UDP, once as a release build and once under the sanitizers;
 clang-tidy with no findings; and the Docker image running all of it again. The table at the end of this section lists
 what each job runs.
