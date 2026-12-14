@@ -127,9 +127,23 @@ injected into G through the real tracker are each counted on stdout and warned i
 `run.log`, and the run completes on the other 569 records. Eleven mutants of the
 receiver, the app's reporting and the sender were each caught.
 
-**Not measured:** behaviour over a real network, and throughput. Loopback at 20x real
-time is far below any limit; the receiver's maximum rate has not been measured and is
-not claimed.
+**Overload, observed.** A UDP replay must not outrun the tracker. On DEV-1 the
+sanitizer build takes 6.8 ms a scan on F (16 ms at worst); with the receive buffer
+held to Linux's default size (`--udp-receive-buffer 212992`):
+
+| F over UDP, sanitizer build, DEV-1 | Records received of 3060 | Tracks |
+|---|---|---|
+| 20x (a scan every 5 ms), 212,992-byte buffer | 2230 (830 lost, counted) | Differ |
+| 20x, 65,536-byte buffer | 1940 (1120 lost, counted) | Differ |
+| 4x (a scan every 25 ms), 212,992-byte buffer | 3060 | Byte-identical |
+| 4x, 65,536-byte buffer | 3060 | Byte-identical |
+
+The release build takes 11 us a scan on F, so 20x leaves it idle 99.8% of the time.
+CI's first run of this check found the overload (sanitizer job, 81 lost and the end
+marker with them, run 49198633253); see ADR-024 for the two changes that followed.
+
+**Not measured:** behaviour over a real network, and the receiver's maximum rate. Only
+the rates in the tables above are claimed.
 
 ---
 

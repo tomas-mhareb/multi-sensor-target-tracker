@@ -1276,6 +1276,17 @@ Three further rules, each for one reason:
 - **The sender sends each line unchanged.** Re-encoding the JSON could change a
   float's last digit, and the two transports would disagree with nothing to show it.
 
+**There is no backpressure.** UDP gives the receiver no way to slow the sender, so a
+tracker slower than its feed fills the kernel's receive buffer and the kernel drops
+what arrives next. This was first seen in CI, not predicted: the sanitizer build takes
+9.6 ms a scan on F, a replay at 20x delivered a scan every 5 ms, and Linux, whose
+buffer is capped near 416 KB, dropped 81 of 3060 records and the end marker. The
+receiver behaved as designed -- it reported losses as uncountable and the check
+refused to compare -- but two changes followed. The end marker is sent three times,
+0.2 s apart, so a full buffer at the moment of the first does not hide the count. And
+a replay's speed is chosen from the consumer's measured cycle time: the sanitizer job
+replays at 4x, a scan every 25 ms against a worst scan of 24 ms.
+
 **Consequences.** `tracker --udp <port>` replaces the file with a socket and nothing
 downstream changes: `MeasurementSource` is the one interface, and the file reader and
 receiver share one parser. `scripts/udp_replay.sh` runs in CI and checks that G, F

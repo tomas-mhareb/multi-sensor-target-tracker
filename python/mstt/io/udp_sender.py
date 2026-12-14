@@ -15,7 +15,12 @@ buffer is about 200 KB, can overflow the receiver on a large run. Those losses a
 real and counted, not hidden, but they make the run differ from file replay.
 
 **End of stream** is ``{"end_of_stream": true, "records_sent": N}``, outside the
-measurement schema, so the receiver can count what never arrived.
+measurement schema, so the receiver can count what never arrived. It is sent
+``END_MARKER_COPIES`` times, ``END_MARKER_SPACING_S`` apart. A receiver that has fallen
+behind has a full buffer, and the kernel drops whatever arrives next -- including a
+single marker, which would leave the losses uncountable (first seen in CI: a sanitizer
+build at 20x lost 81 records and the marker). By the later copies the receiver has
+drained some of its backlog. It stops at the first copy it reads.
 
 Usage::
 
@@ -32,6 +37,8 @@ import time
 from pathlib import Path
 
 LOOPBACK = "127.0.0.1"
+END_MARKER_COPIES = 3
+END_MARKER_SPACING_S = 0.2
 
 
 def end_marker(records_sent: int) -> bytes:
@@ -84,7 +91,10 @@ def send_run(
                     sleep(wait)
             sock.sendto(line, (LOOPBACK, port))
             sent += 1
-        sock.sendto(end_marker(sent), (LOOPBACK, port))
+        for copy in range(END_MARKER_COPIES):
+            if copy > 0:
+                sleep(END_MARKER_SPACING_S)
+            sock.sendto(end_marker(sent), (LOOPBACK, port))
     return sent
 
 

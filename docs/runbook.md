@@ -245,7 +245,10 @@ python -m mstt.io.udp_sender --run data/runs/I_radar_camera --port <port> --spee
 ```
 
 The tracker stops at the end-of-stream datagram and prints a `udp` line counting late,
-malformed and lost datagrams. To check that the tracks match file replay exactly:
+malformed and lost datagrams. Lost datagrams mean the tracker could not keep up: lower
+`--speed`. A sanitizer build needs about 4x on F (ADR-024). Linux caps the receive
+buffer at `net.core.rmem_max`; `--udp-receive-buffer` reproduces a small buffer on
+macOS, which grants the default 4 MiB. To check that the tracks match file replay exactly:
 
 ```bash
 scripts/udp_replay.sh build/apps/tracker data/runs/I_radar_camera

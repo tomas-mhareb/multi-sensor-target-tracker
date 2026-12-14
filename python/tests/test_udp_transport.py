@@ -68,6 +68,19 @@ def test_each_line_is_sent_byte_for_byte_then_the_end_marker(tmp_path, listener)
     assert json.loads(received[3]) == {"end_of_stream": True, "records_sent": 3}
 
 
+def test_the_end_marker_is_repeated_so_one_dropped_copy_does_not_hide_the_losses(
+    tmp_path, listener
+):
+    path = tmp_path / "measurements.jsonl"
+    path.write_text(_record(1, 0.0) + "\n")
+    waits = []
+    send_run(path, listener.getsockname()[1], speed=0.0, sleep=waits.append)
+
+    markers = [listener.recv(65536) for _ in range(4)][1:]
+    assert [json.loads(m) for m in markers] == [{"end_of_stream": True, "records_sent": 1}] * 3
+    assert waits == [0.2, 0.2], "copies spaced, so a backlog can drain between them"
+
+
 def test_records_are_released_at_t_s_divided_by_speed(tmp_path, listener):
     path = tmp_path / "measurements.jsonl"
     path.write_text("\n".join([_record(1, 0.0), _record(2, 1.0), _record(3, 3.0)]) + "\n")
@@ -80,16 +93,17 @@ def test_records_are_released_at_t_s_divided_by_speed(tmp_path, listener):
 
     send_run(path, listener.getsockname()[1], speed=2.0, clock=lambda: now[0], sleep=sleep)
 
-    # Due at 100.0, 100.5 and 101.5: the first is not waited for at all.
-    assert waits == pytest.approx([0.5, 1.0])
+    # Due at 100.0, 100.5 and 101.5: the first is not waited for at all. Then the end
+    # marker's spacing.
+    assert waits == pytest.approx([0.5, 1.0, 0.2, 0.2])
 
 
-def test_speed_zero_never_waits(tmp_path, listener):
+def test_speed_zero_never_waits_between_records(tmp_path, listener):
     path = tmp_path / "measurements.jsonl"
     path.write_text(_record(1, 0.0) + "\n" + _record(2, 50.0) + "\n")
     waits = []
     send_run(path, listener.getsockname()[1], speed=0.0, sleep=waits.append)
-    assert waits == []
+    assert waits == [0.2, 0.2], "only the end marker's spacing"
 
 
 @pytest.mark.parametrize("speed", [-1.0, float("inf"), float("nan")])

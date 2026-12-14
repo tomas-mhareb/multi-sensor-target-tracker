@@ -59,7 +59,7 @@ void print_usage(std::ostream& stream) {
            << "          [--confirm-hits <M>] [--confirm-window <N>] "
               "[--delete-misses <K>]\n"
            << "          [--out <path>] [--log <path>] [--log-level <severity>]\n"
-           << "          [--udp <port> [--udp-idle-timeout <s>]]\n"
+           << "          [--udp <port> [--udp-idle-timeout <s>] [--udp-receive-buffer <bytes>]]\n"
            << "  tracker --version\n\n"
            << "Reads <run-dir>/measurements.jsonl and <run-dir>/run_summary.json, and\n"
            << "writes <run-dir>/tracks.jsonl unless --out names another path.\n\n"
@@ -76,6 +76,9 @@ void print_usage(std::ostream& stream) {
            << "'listening on udp 127.0.0.1:<port>' once bound, and stops at the sender's\n"
            << "end-of-stream datagram or after --udp-idle-timeout seconds without one\n"
            << "(default 10). Late and malformed datagrams are dropped and counted.\n"
+           << "--udp-receive-buffer requests a kernel buffer (default 4 MiB); the system\n"
+           << "may grant less, and the tracker prints what it got. A tracker slower than\n"
+           << "its feed fills that buffer, and the kernel then drops datagrams.\n"
            << "run_summary.json is still read from <run-dir>.\n";
 }
 
@@ -91,6 +94,7 @@ struct Options {
     /// Receive over UDP on this loopback port instead of reading measurements.jsonl.
     std::optional<std::uint16_t> udp_port;
     double udp_idle_timeout_s = 10.0;
+    int udp_receive_buffer_bytes = mstt::io::UdpReceiverConfig{}.receive_buffer_bytes;
 };
 
 /// Parse one numeric option, rejecting trailing junk.
@@ -174,6 +178,12 @@ Options parse_arguments(int argc, char** argv) {
                 throw std::invalid_argument("--udp expects a port from 0 to 65535");
             }
             options.udp_port = static_cast<std::uint16_t>(port);
+        } else if (flag == "--udp-receive-buffer") {
+            options.udp_receive_buffer_bytes =
+                parse_integer(flag, require_value("--udp-receive-buffer"));
+            if (options.udp_receive_buffer_bytes <= 0) {
+                throw std::invalid_argument("--udp-receive-buffer expects a positive size");
+            }
         } else if (flag == "--udp-idle-timeout") {
             options.udp_idle_timeout_s = parse_number(flag, require_value("--udp-idle-timeout"));
         } else if (flag == "--velocity-sigma") {
@@ -221,7 +231,8 @@ int run(const Options& options) {
     std::string source_name = measurements_path;
     if (options.udp_port) {
         auto receiver = std::make_unique<mstt::io::UdpMeasurementReceiver>(
-            mstt::io::UdpReceiverConfig{*options.udp_port, options.udp_idle_timeout_s});
+            mstt::io::UdpReceiverConfig{*options.udp_port, options.udp_idle_timeout_s,
+                                        options.udp_receive_buffer_bytes});
         udp = receiver.get();
         source_name = "udp " + receiver->address();
         source = std::move(receiver);

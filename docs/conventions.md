@@ -357,7 +357,7 @@ one per line of a file ([ADR-005](design-decisions.md), [ADR-024](design-decisio
 |---|---|
 | Payload | One line of `measurements.jsonl`, byte for byte, UTF-8, no trailing newline |
 | Order | Sent in file order. A record earlier than one already processed is dropped as late |
-| End of stream | `{"end_of_stream": true, "records_sent": N}`: control, not a measurement; `N` counts the records sent before it |
+| End of stream | `{"end_of_stream": true, "records_sent": N}`: control, not a measurement; `N` counts the records sent before it. Sent three times, 0.2 s apart; the receiver stops at the first it reads |
 | Without the marker | The receiver stops after its idle timeout (default 10 s) and reports losses as unknown |
 | Address | `127.0.0.1` only. The tracker binds no other interface |
 

@@ -46,8 +46,11 @@ for scenario in G_single_clean H_manoeuvring D_crossing C_multi_target \
 done
 # V0.9: the UDP transport of ADR-005 must give the same tracks as the file. F is
 # the heaviest stream (clutter), I the only one with two sensors per instant.
+# UDP_REPLAY_SPEED (default 20x real time) must leave the tracker faster than its
+# feed, or the kernel drops datagrams and the comparison is refused; CI lowers it
+# for the sanitizer build.
 for scenario in G_single_clean F_false_alarms I_radar_camera; do
-    scripts/udp_replay.sh "$tracker" "data/runs/$scenario"
+    scripts/udp_replay.sh "$tracker" "data/runs/$scenario" "${UDP_REPLAY_SPEED:-20}"
 done
 
 echo "end to end: all eight scenarios passed, and three over UDP"
