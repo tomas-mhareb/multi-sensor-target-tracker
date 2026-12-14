@@ -1110,3 +1110,58 @@ deferred.
 sanitizers, clang-tidy, Docker. Any machine with Docker can now reproduce the CI GCC
 build; DEV-1 still cannot, having no Docker. The tracker's behaviour is unchanged.
 
+
+---
+
+## ADR-022 — A camera reports a pixel column, and the tracker models pixels
+
+**Status:** Accepted · V0.9. Extends ADR-005's schema; ADR-003 named the camera.
+
+**Context.** V0.9 adds a camera, the project's first sensor that measures no range.
+A detector working on an image produces a pixel position. What goes into
+`measurements.jsonl` decides where the pixel-to-world geometry lives.
+
+| Option | On the wire | Who applies the camera's intrinsics |
+|---|---|---|
+| A: bearing | `bearing_rad`, already a world angle; R in rad^2 | The camera's own adapter, before the tracker |
+| B: pixel column | `u_px` and R in px^2 | The tracker, from the camera's pose and intrinsics in `run_summary.json` |
+
+**Decision.** B, the user's decision. I recommended A, on the grounds that it keeps
+camera geometry out of the tracker and makes the camera look to the tracker like a
+radar with no range.
+
+**Reasoning for B.** It puts on the wire what a real detector produces, so the
+recorded-video part of V0.9 writes the same rows the simulator does, with no
+conversion step whose errors the tracker cannot see. The noise is specified where it
+arises: a detector's error is roughly constant in pixels, and constant in angle only
+at the centre of the image. With A the adapter would have to convert R itself, using
+the same `cos^2(alpha)` factor the tracker's Jacobian now carries, and a mistake there
+would be invisible to the NIS check because the tracker would believe it.
+
+**What B costs.** The tracker carries the pinhole model: `u = c_x - f_x tan(alpha)`,
+its Jacobian `-f_x / cos^2(alpha)` times the bearing Jacobian, and the refusal of a
+track the camera cannot see (behind it, or projecting outside the image). The run
+directory must carry each camera's pose and intrinsics (`cameras` in
+`run_summary.json`, conventions section 6.6). Both models are pinned across languages
+by golden vectors (`camera_model.csv`, `fusion.csv`) to 1e-12.
+
+**A hazard found while building it.** Near 90 degrees off the boresight `tan` grows
+without limit, so the predicted column's variance does too, and the NIS of any
+detection against such a track falls towards zero. Measured: a track predicted 85
+degrees off-axis passed the 0.99 gate against a detection at the image centre and was
+moved 26 m. A camera cannot have seen a target outside its image, so the model now
+refuses any prediction outside `[0, W]`, which requires the image width as an
+intrinsic. Without that, the gate would have accepted the camera's least informative
+geometry most readily.
+
+**Simulation.** `mstt.sensors.camera` projects with the forward/left form of the
+pinhole, `u = c_x - f_x * left / forward`, not with the tracker's angle form. The two
+are the same function, written two ways, and a test holds them equal to 1e-12 over a
+range of boresights and angles. A simulator that called the tracker's model would
+make the tracker's errors part of the truth it is scored against.
+
+**Consequences.** `measurements.jsonl` gains `frame: image` rows. Readers that
+assumed every row is polar had to be told otherwise: the run plot crashed on the
+first camera run, and now draws the camera's field of view instead of its rows; the
+measurement baseline scores radar rows only. The C++ tracker refuses a camera row by
+name until the fusion step of V0.9 teaches it the model.

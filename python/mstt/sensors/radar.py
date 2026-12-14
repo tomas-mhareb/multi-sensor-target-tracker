@@ -146,6 +146,21 @@ class RadarSensor:
             )
         return steps
 
+    def detection_opportunities(self, state: WorldState) -> int:
+        """Count targets this radar could have detected, ignoring detection probability.
+
+        The denominator of the measured detection rate. Targets beyond maximum range
+        were never candidates, so counting them would understate sensor performance
+        rather than describe it. Each sensor type answers this itself, because what a
+        sensor can see differs: a camera also needs the target in its field of view.
+        """
+        sx, sy = self.config.position_m
+        return sum(
+            1
+            for t in state.targets
+            if math.hypot(t.x_m - sx, t.y_m - sy) <= self.config.max_range_m
+        )
+
     def scan(self, state: WorldState, first_meas_id: int) -> ScanResult:
         """Produce one scan's worth of measurements from the current world state.
 

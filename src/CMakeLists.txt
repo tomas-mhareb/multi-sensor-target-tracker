@@ -38,6 +38,7 @@ mstt_set_target_warnings(mstt_tracking)
 mstt_enable_sanitizers(mstt_tracking)
 
 add_library(mstt_sensors
+    sensors/CameraMeasurementModel.cpp
     sensors/RadarMeasurementModel.cpp)
 add_library(mstt::sensors ALIAS mstt_sensors)
 
@@ -66,6 +67,7 @@ mstt_enable_sanitizers(mstt_io)
 
 target_sources(mstt_tracking PRIVATE tracking/Association.cpp)
 target_sources(mstt_tracking PRIVATE tracking/TrackLifecycle.cpp)
+target_sources(mstt_tracking PRIVATE tracking/CameraUpdate.cpp)
 target_sources(mstt_tracking PRIVATE tracking/MultiTargetTracker.cpp)
 # io/TrackerConfigWriter.cpp builds with mstt_tracking rather than mstt_io: it
 # serializes a MultiTargetTrackerConfig, so placing it in mstt_io would make io
