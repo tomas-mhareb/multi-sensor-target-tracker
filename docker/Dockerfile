@@ -31,7 +31,7 @@ WORKDIR /src
 # The Python package first, so an edit to C++ code reuses this layer instead of
 # reinstalling numpy and matplotlib.
 COPY python/ python/
-RUN pip install --no-cache-dir -e "./python[dev]"
+RUN pip install --no-cache-dir -e "./python[dev,video]"
 
 # .dockerignore keeps local builds, virtual environments, run output, and anything
 # that could hold a secret out of the image.
