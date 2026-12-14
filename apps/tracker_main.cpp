@@ -18,25 +18,26 @@
 #include "mstt/core/Types.hpp"
 #include "mstt/io/MeasurementReader.hpp"
 #include "mstt/io/RunSummary.hpp"
+#include "mstt/io/RunTiming.hpp"
 #include "mstt/io/TrackWriter.hpp"
 #include "mstt/io/TrackerConfigWriter.hpp"
 #include "mstt/io/UdpMeasurementReceiver.hpp"
 #include "mstt/logging/Logger.hpp"
 #include "mstt/tracking/MultiTargetTracker.hpp"
 
-#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <cstring>
+#include <ctime>
 #include <exception>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <limits>
 #include <map>
-#include <numeric>
-#include <cstdint>
-#include <optional>
 #include <memory>
+#include <optional>
+#include <sstream>
 #include <string>
 #include <utility>
 #include <vector>
@@ -49,7 +50,10 @@ void print_version() {
     std::cout << "mstt tracking engine " << kVersion << "\n"
               << "  state dimension : " << mstt::core::kStateDim << "\n"
               << "  frame           : East-North, angles CCW from +x, radians\n"
-              << "  filter          : linear Kalman, converted radar measurements\n";
+              << "  filter          : linear Kalman on converted radar measurements,\n"
+              << "                    extended Kalman on camera pixel columns\n"
+              << "  association     : gated global nearest neighbour, NIS + ln|S|\n"
+              << "  track lifecycle : tentative, confirmed at M of N, deleted after K misses\n";
 }
 
 void print_usage(std::ostream& stream) {
@@ -230,9 +234,9 @@ int run(const Options& options) {
     const mstt::io::UdpMeasurementReceiver* udp = nullptr;
     std::string source_name = measurements_path;
     if (options.udp_port) {
-        auto receiver = std::make_unique<mstt::io::UdpMeasurementReceiver>(
-            mstt::io::UdpReceiverConfig{*options.udp_port, options.udp_idle_timeout_s,
-                                        options.udp_receive_buffer_bytes});
+        auto receiver =
+            std::make_unique<mstt::io::UdpMeasurementReceiver>(mstt::io::UdpReceiverConfig{
+                *options.udp_port, options.udp_idle_timeout_s, options.udp_receive_buffer_bytes});
         udp = receiver.get();
         source_name = "udp " + receiver->address();
         source = std::move(receiver);
@@ -273,6 +277,7 @@ int run(const Options& options) {
     // describes neither. On I_radar_camera it read 1.48.
     std::map<std::string, std::pair<double, long long>> nis_by_sensor;
     double last_scan_t_s = 0.0;
+    std::optional<double> first_scan_t_s;
 
     // The unit of work is a scan, not a measurement: association is a decision about
     // a set of measurements taken together. A scan is accumulated from the stream and
@@ -284,6 +289,9 @@ int run(const Options& options) {
             return;
         }
         last_scan_t_s = scan.front().t_s;
+        if (!first_scan_t_s.has_value()) {
+            first_scan_t_s = last_scan_t_s;
+        }
         const auto started = std::chrono::steady_clock::now();
         const std::vector<mstt::io::TrackRecord> records = tracker.process_scan(scan);
         const auto finished = std::chrono::steady_clock::now();
@@ -312,6 +320,13 @@ int run(const Options& options) {
                   << std::flush;
     }
 
+    // Whole-run timing for timing.json (V1.0): wall-clock and processor time from here
+    // to the end of the stream, reading, parsing and writing included, so the share of
+    // a core the tracker needs is the share the whole program needs. Never logged:
+    // run.log reproduces byte for byte (SYS-003), and these change on every run.
+    const auto run_started = std::chrono::steady_clock::now();
+    const std::clock_t cpu_started = std::clock();
+
     while (const auto measurement = reader.next()) {
         const bool continues_scan = !scan.empty() && scan.front().t_s == measurement->t_s &&
                                     scan.front().sensor_id == measurement->sensor_id;
@@ -321,10 +336,13 @@ int run(const Options& options) {
         scan.push_back(*measurement);
     }
     dispatch();
+    const std::clock_t cpu_finished = std::clock();
+    const auto run_finished = std::chrono::steady_clock::now();
 
     if (cycle_us.empty()) {
         logger.log(0.0, mstt::logging::Severity::Error, "app",
-                   "no measurements read from " + std::string(udp != nullptr ? "udp" : measurements_path));
+                   "no measurements read from " +
+                       std::string(udp != nullptr ? "udp" : measurements_path));
         std::cerr << "no measurements read from " << source_name << "\n";
         return 1;
     }
@@ -345,8 +363,8 @@ int run(const Options& options) {
                    std::to_string(counters.datagrams) + " datagrams, " +
                        std::to_string(counters.accepted) + " accepted; end marker " +
                        (counters.end_marker_received
-                            ? "received, sender reported " +
-                                  std::to_string(counters.records_sent) + " sent"
+                            ? "received, sender reported " + std::to_string(counters.records_sent) +
+                                  " sent"
                             : "never received"));
         const auto warn = [&](const long long count, const std::string& what) {
             if (count > 0) {
@@ -364,9 +382,32 @@ int run(const Options& options) {
         }
     }
 
-    std::sort(cycle_us.begin(), cycle_us.end());
-    const double mean_us = std::accumulate(cycle_us.begin(), cycle_us.end(), 0.0) /
-                           static_cast<double>(cycle_us.size());
+    mstt::io::RunTiming timing;
+    timing.cycle = mstt::io::summarise_cycle_times(cycle_us);
+    timing.wall_s = std::chrono::duration<double>(run_finished - run_started).count();
+    timing.simulated_s = last_scan_t_s - first_scan_t_s.value_or(last_scan_t_s);
+    constexpr auto kClockUnavailable = static_cast<std::clock_t>(-1);
+    if (cpu_started != kClockUnavailable && cpu_finished != kClockUnavailable) {
+        timing.process_cpu_s =
+            static_cast<double>(cpu_finished - cpu_started) / static_cast<double>(CLOCKS_PER_SEC);
+    }
+    const std::string timing_path = options.run_dir + "/timing.json";
+    const auto processor_line = [](const mstt::io::RunTiming& t) {
+        std::ostringstream line;
+        line << std::fixed << std::setprecision(4);
+        if (t.process_cpu_s.has_value()) {
+            line << *t.process_cpu_s << " s processor over ";
+        } else {
+            line << "processor time unavailable; ";
+        }
+        line << t.wall_s << " s wall, for " << std::setprecision(1) << t.simulated_s
+             << " s simulated";
+        if (const auto share = t.real_time_core_share()) {
+            line << ": " << std::setprecision(3) << 100.0 * *share << "% of one core in real time";
+        }
+        return line.str();
+    };
+    mstt::io::write_run_timing(timing_path, timing);
 
     std::cout << "measurements read : " << reader.count() << "\n"
               << "track records     : " << writer.count() << "\n";
@@ -388,17 +429,19 @@ int run(const Options& options) {
                   << (counters.lost() >= 0 ? std::to_string(counters.lost())
                                            : std::string("unknown"))
                   << " lost"
-                  << (counters.end_marker_received ? "" : " (no end marker: idle timeout)")
-                  << "\n";
+                  << (counters.end_marker_received ? "" : " (no end marker: idle timeout)") << "\n";
     }
     std::cout << "scans             : " << cycle_us.size() << "\n"
               << "tracks            : " << tracker.confirmed_track_count() << " confirmed of "
               << tracker.track_count() << " held; " << tracker.tracks_initiated() << " initiated, "
               << tracker.tracks_confirmed() << " confirmed, " << tracker.tracks_deleted()
               << " deleted (" << tracker.tracks_deleted_unconfirmed() << " never confirmed)\n"
-              << "cycle time        : mean " << std::setprecision(2) << mean_us << " us, median "
-              << cycle_us[cycle_us.size() / 2] << " us, max " << cycle_us.back() << " us per scan\n"
-              << "written           : " << options.out_path << ", " << config_path << "\n"
+              << "cycle time        : mean " << std::setprecision(2) << timing.cycle.mean_us
+              << " us, median " << timing.cycle.median_us << " us, p95 " << timing.cycle.p95_us
+              << " us, max " << timing.cycle.max_us << " us per scan\n"
+              << "processor         : " << processor_line(timing) << "\n"
+              << "written           : " << options.out_path << ", " << config_path << ", "
+              << timing_path << "\n"
               << "log               : " << options.log_path << " ("
               << mstt::logging::to_string(logger.threshold()) << " and above, " << logger.emitted()
               << " emitted, " << logger.suppressed() << " suppressed)\n";

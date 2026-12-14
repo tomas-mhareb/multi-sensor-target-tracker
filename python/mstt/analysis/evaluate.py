@@ -23,7 +23,12 @@ import argparse
 import json
 from pathlib import Path
 
-from mstt.analysis.metrics import DEFAULT_SETTLING_S, RunMetrics, evaluate_run
+from mstt.analysis.metrics import (
+    DEFAULT_SETTLING_S,
+    MIN_SAMPLES_FOR_NORMAL_APPROXIMATION,
+    RunMetrics,
+    evaluate_run,
+)
 
 
 def _continuity_lines(metrics: RunMetrics) -> list[str]:
@@ -45,6 +50,34 @@ def _continuity_lines(metrics: RunMetrics) -> list[str]:
         f"  false tracks  : {continuity.false_tracks} of {len(continuity.tracks)} "
         "confirmed, fed mostly by clutter",
         f"  redundant     : {continuity.redundant_tracks}, a second identity on a real target",
+    ]
+
+
+def _association_lines(metrics: RunMetrics) -> list[str]:
+    """Section 17's latency, missed targets and association rates (V1.0)."""
+    a = metrics.association
+    if a.mean_time_to_confirm_s is None:
+        latency = "none: no target was ever confirmed by its own track"
+    else:
+        latency = (
+            f"{a.mean_time_to_confirm_s:.2f} s mean, {a.max_time_to_confirm_s:.2f} s worst "
+            "— first detection to its own confirmed track"
+        )
+    if a.false_alarms_associated_fraction is None:
+        clutter = "no false alarms in this run"
+    else:
+        clutter = (
+            f"{a.false_alarms_associated_fraction:.2%} of {a.false_alarms} taken by a "
+            "confirmed track"
+        )
+    return [
+        "association (section 17) — from the evaluation key, so simulation only",
+        f"  to confirm    : {latency}",
+        f"  missed        : {a.missed_targets} of {len(a.targets)} targets never confirmed "
+        "by their own track",
+        f"  associated    : {a.associated_fraction:.2%} of {a.detections} target detections "
+        f"by a confirmed track, {a.correctly_associated_fraction:.2%} by the right one",
+        f"  false alarms  : {clutter}",
     ]
 
 
@@ -95,6 +128,8 @@ def format_report(metrics: RunMetrics) -> str:
         "",
         *_continuity_lines(metrics),
         "",
+        *_association_lines(metrics),
+        "",
         "accuracy (SYS-005)",
         f"  measurements  : position RMSE {metrics.baseline.position_rmse_m:.4f} m, "
         f"max {metrics.baseline.position_max_error_m:.4f} m "
@@ -128,6 +163,11 @@ def format_report(metrics: RunMetrics) -> str:
             f"{estimation.mean_nees_deviation_se:+.2f} s.e.) "
             f"[{lower:.3f}, {upper:.3f}]  {estimation.verdict.upper()} "
             f"({estimation.samples} samples)"
+        )
+    for phase, samples in metrics.unscored_phases.items():
+        lines.append(
+            f"  {phase:<12}: NOT SCORED — {samples} samples, "
+            f"{MIN_SAMPLES_FOR_NORMAL_APPROXIMATION} needed"
         )
 
     return "\n".join(lines)
@@ -168,7 +208,9 @@ def main(argv: list[str] | None = None) -> int:
     failures = []
     if not metrics.meets_sys_006:
         failures.append("SYS-006")
-    if args.require_sys_014 and not all(e.is_consistent for e in metrics.estimation):
+    # A phase too short to score has not passed: it could not be checked.
+    sys_014_holds = not metrics.unscored_phases and all(e.is_consistent for e in metrics.estimation)
+    if args.require_sys_014 and not sys_014_holds:
         failures.append("SYS-014")
 
     if failures:

@@ -42,6 +42,10 @@ for scenario in G_single_clean H_manoeuvring D_crossing C_multi_target \
     # V0.8: SYS-012 requires continuity and false-track count for every scenario
     # run, so their presence is asserted, not assumed.
     python -c "import json, sys; c = json.load(open(sys.argv[1]))['continuity']; [c[k] for k in ('identity_switches', 'false_tracks', 'min_continuity')]" "$run/metrics.json"
+    # V1.0: section 17's latency, missed targets and association rates, and the
+    # timing the tracker records beside its output.
+    python -c "import json, sys; a = json.load(open(sys.argv[1]))['association']; [a[k] for k in ('mean_time_to_confirm_s', 'missed_targets', 'correctly_associated_fraction')]" "$run/metrics.json"
+    python -c "import json, sys; t = json.load(open(sys.argv[1])); assert t['scans'] > 0 and t['cycle_us']['p95'] > 0 and t['simulated_s'] > 0" "$run/timing.json"
     python -m mstt.viz.plot_tracks --run "$run"
 done
 # V0.9: the UDP transport of ADR-005 must give the same tracks as the file. F is

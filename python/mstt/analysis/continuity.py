@@ -191,22 +191,18 @@ class ContinuityMetrics:
         }
 
 
-def continuity_metrics(
+def consumed_by(
     estimates: Sequence[TrackEstimate], key: Mapping[int, int]
-) -> ContinuityMetrics:
-    """Track continuity and false-track count, from provenance.
+) -> dict[int, TrackEstimate]:
+    """The provenance join: each consumed ``meas_id`` -> the row that consumed it.
 
-    Args:
-        estimates: Every row of ``tracks.jsonl``, all statuses -- a track's tentative
-            life is part of its provenance.
-        key: ``meas_id -> target_id`` from ``measurement_truth.csv``.
+    The row, not only the track, because the track's status *at that moment* is what
+    says whether a confirmed track or a tentative one took the measurement.
 
     Raises:
-        ValueError: If the run and the key disagree -- a consumed ``meas_id`` absent
-            from the key, or one measurement consumed twice -- since either means the
-            two files are not from the same run, or the tracker broke its one-to-one
-            rule; or if the key holds no target at all, which leaves continuity
-            undefined rather than perfect.
+        ValueError: If a consumed ``meas_id`` is absent from the key, or one is consumed
+            twice: either the two files are not from the same run, or the tracker broke
+            its one-to-one rule.
     """
     consumption: dict[int, TrackEstimate] = {}
     for estimate in estimates:
@@ -224,6 +220,27 @@ def continuity_metrics(
                 "association is one-to-one, so this is a tracker defect"
             )
         consumption[estimate.meas_id] = estimate
+    return consumption
+
+
+def continuity_metrics(
+    estimates: Sequence[TrackEstimate], key: Mapping[int, int]
+) -> ContinuityMetrics:
+    """Track continuity and false-track count, from provenance.
+
+    Args:
+        estimates: Every row of ``tracks.jsonl``, all statuses -- a track's tentative
+            life is part of its provenance.
+        key: ``meas_id -> target_id`` from ``measurement_truth.csv``.
+
+    Raises:
+        ValueError: If the run and the key disagree -- a consumed ``meas_id`` absent
+            from the key, or one measurement consumed twice -- since either means the
+            two files are not from the same run, or the tracker broke its one-to-one
+            rule; or if the key holds no target at all, which leaves continuity
+            undefined rather than perfect.
+    """
+    consumption = consumed_by(estimates, key)
 
     detections_of: dict[int, list[int]] = {}
     for meas_id, target_id in key.items():

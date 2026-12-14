@@ -15,6 +15,7 @@ import numpy as np
 import pytest
 
 from mstt.analysis.metrics import (
+    TooFewSamplesError,
     assign_tracks_to_targets,
     consistency_metrics,
     error_metrics,
@@ -507,7 +508,7 @@ def test_evaluate_run_reads_everything_from_disk(tmp_path):
             "values": {"range_m": i * 1.0 + 2.0, "bearing_rad": 0.0},
             "covariance": [[4.0, 0.0], [0.0, 0.0003]],
         }
-        for i in range(1, 101)
+        for i in range(0, 101)
     ]
     # Estimates placed 1 m beyond truth, so the filter's RMSE is exactly 1 m and the
     # improvement factor is exactly 2.
@@ -743,7 +744,7 @@ def test_evaluate_run_reports_nees_for_every_phase_of_a_manoeuvring_run(tmp_path
             "values": {"range_m": 2.0, "bearing_rad": 0.0},
             "covariance": [[4.0, 0.0], [0.0, 0.0003]],
         }
-        for i in range(1, 101)
+        for i in range(0, 101)
     ]
     run_dir = write_run(
         tmp_path, truth_rows, records, measurements, [(i, 1) for i in range(0, 101)]
@@ -779,7 +780,7 @@ def test_evaluate_run_reports_only_the_whole_run_phase_for_a_straight_scenario(t
             "values": {"range_m": 2.0, "bearing_rad": 0.0},
             "covariance": [[4.0, 0.0], [0.0, 0.0003]],
         }
-        for i in range(1, 101)
+        for i in range(0, 101)
     ]
     run_dir = write_run(
         tmp_path, truth_rows, records, measurements, [(i, 1) for i in range(0, 101)]
@@ -820,7 +821,7 @@ def test_read_sensor_positions_for_plot_tolerates_a_missing_summary(tmp_path):
 # ------------------------------------------------- continuity in the run (V0.8)
 
 
-def _single_target_run(tmp_path, extra_records=(), extra_key=()):
+def _single_target_run(tmp_path, extra_records=(), extra_key=(), extra_measurements=()):
     """One target, one track following it throughout, from files on disk."""
     truth_rows = [(round(i * 0.1, 6), 1, i * 1.0, 0.0, 10.0, 0.0) for i in range(101)]
     measurements = [
@@ -833,7 +834,7 @@ def _single_target_run(tmp_path, extra_records=(), extra_key=()):
             "values": {"range_m": i * 1.0 + 2.0, "bearing_rad": 0.0},
             "covariance": [[4.0, 0.0], [0.0, 0.0003]],
         }
-        for i in range(1, 101)
+        for i in range(0, 101)
     ]
     records = (
         [track_record(0.0, [0.0, 0.0, 0.0, 0.0], kind="init", meas_id=0, status="tentative")]
@@ -852,7 +853,7 @@ def _single_target_run(tmp_path, extra_records=(), extra_key=()):
         tmp_path,
         truth_rows,
         records,
-        measurements=measurements,
+        measurements=measurements + list(extra_measurements),
         key=[(i, 1) for i in range(0, 101)] + list(extra_key),
     )
 
@@ -882,14 +883,32 @@ def test_evaluate_run_counts_a_confirmed_clutter_track_as_false(tmp_path):
         }
         for k in range(3)
     ]
+    clutter = [
+        {
+            "meas_id": 200 + k,
+            "t_s": round(5.0 + 0.1 * k, 6),
+            "sensor_id": "radar_0",
+            "sensor_type": "radar",
+            "frame": "polar",
+            "values": {"range_m": 70.0, "bearing_rad": 0.785},
+            "covariance": [[4.0, 0.0], [0.0, 0.0003]],
+        }
+        for k in range(3)
+    ]
     run_dir = _single_target_run(
-        tmp_path, extra_records=clutter_track, extra_key=[(200, -1), (201, -1), (202, -1)]
+        tmp_path,
+        extra_records=clutter_track,
+        extra_key=[(200, -1), (201, -1), (202, -1)],
+        extra_measurements=clutter,
     )
 
     metrics = evaluate_run(run_dir, settling_s=1.0)
 
     assert metrics.continuity.false_tracks == 1
     assert metrics.unassigned_confirmed_tracks == 1
+    # Its one confirmed row took a false alarm: one of three.
+    assert metrics.association.false_alarms_associated == 1
+    assert metrics.association.false_alarms == 3
 
 
 def test_metrics_json_carries_the_continuity_headlines(tmp_path):
@@ -918,3 +937,92 @@ def test_the_report_prints_the_sys_012_block(tmp_path):
     assert "continuity (SYS-012)" in report
     assert "0 identity switches across 1 target" in report
     assert "false tracks  : 0 of 1 confirmed" in report
+
+
+def test_evaluate_run_reports_latency_and_association(tmp_path):
+    """Section 17's figures from files on disk (V1.0). The track confirms on its third
+    detection, at t = 0.2 s: latency 0.2 s, and 99 of 101 detections associated."""
+    metrics = evaluate_run(_single_target_run(tmp_path), settling_s=1.0)
+
+    association = metrics.association
+    assert association.mean_time_to_confirm_s == pytest.approx(0.2)
+    assert association.missed_targets == 0
+    assert association.associated_fraction == pytest.approx(99 / 101)
+    assert association.correctly_associated_fraction == pytest.approx(99 / 101)
+    assert association.false_alarms_associated_fraction is None
+
+    data = metrics.as_dict()["association"]
+    assert data["mean_time_to_confirm_s"] == pytest.approx(0.2)
+    assert data["targets"][0]["time_to_confirm_s"] == pytest.approx(0.2)
+
+
+def test_the_report_prints_the_association_block(tmp_path):
+    from mstt.analysis.evaluate import format_report
+
+    report = format_report(evaluate_run(_single_target_run(tmp_path), settling_s=1.0))
+
+    assert "association (section 17)" in report
+    assert "0.20 s mean, 0.20 s worst" in report
+    assert "missed        : 0 of 1 targets" in report
+    assert "no false alarms in this run" in report
+
+
+def test_a_turn_too_short_to_score_is_named_and_the_rest_of_the_run_still_scored(tmp_path):
+    """V1.0: a track broken mid-turn leaves the turn with few scored samples. That
+    used to abort the whole evaluation; now the phase is recorded as unscored."""
+    run_dir = _single_target_run(tmp_path)
+    summary = json.loads((run_dir / "run_summary.json").read_text())
+    # 1.0 s of turn at 0.1 s a scan: ten samples, under the thirty an interval needs.
+    summary["manoeuvre_intervals"] = {"1": [{"start_s": 5.0, "end_s": 6.0}]}
+    (run_dir / "run_summary.json").write_text(json.dumps(summary))
+
+    metrics = evaluate_run(run_dir, settling_s=1.0)
+
+    assert metrics.unscored_phases == {"manoeuvring": 10}
+    assert [e.phase for e in metrics.estimation] == ["all", "straight"]
+    assert metrics.continuity.min_continuity == pytest.approx(99 / 101)
+    assert metrics.as_dict()["unscored_phases"] == {"manoeuvring": 10}
+
+
+def _consistent_run(tmp_path):
+    """_single_target_run with every estimate exactly as wrong as its covariance says:
+    1 m off in x with P[0][0] = 0.25, so every NEES sample is 4.0, the expectation."""
+    run_dir = _single_target_run(tmp_path)
+    rows = [json.loads(line) for line in (run_dir / "tracks.jsonl").read_text().splitlines()]
+    for row in rows:
+        row["covariance"][0][0] = 0.25
+    (run_dir / "tracks.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    return run_dir
+
+
+def test_an_unscored_turn_fails_require_sys_014(tmp_path, capsys):
+    """Could not be checked is not the same as passed: the same run passes SYS-014
+    with no turn, and fails it with a turn too short to score."""
+    from mstt.analysis.evaluate import main
+
+    run_dir = _consistent_run(tmp_path)
+    assert main(["--run", str(run_dir), "--require-sys-014"]) == 0, "every phase consistent"
+
+    summary = json.loads((run_dir / "run_summary.json").read_text())
+    summary["manoeuvre_intervals"] = {"1": [{"start_s": 5.0, "end_s": 6.0}]}
+    (run_dir / "run_summary.json").write_text(json.dumps(summary))
+    capsys.readouterr()
+
+    assert main(["--run", str(run_dir), "--require-sys-014"]) == 1
+    out = capsys.readouterr().out
+    assert "manoeuvring : NOT SCORED — 10 samples, 30 needed" in out
+    assert "FAILED: SYS-014" in out
+
+
+def test_too_few_samples_has_its_own_error_type_and_other_errors_do_not():
+    """evaluate_run records only *this* error as an unscored phase; an unknown phase or
+    files from different runs must still stop it."""
+    few = [estimate(round(0.1 * i, 6), [0, 0, 0, 0]) for i in range(5)]
+    truth = {(1, round(0.1 * i, 6)): np.zeros(4) for i in range(5)}
+    with pytest.raises(TooFewSamplesError) as raised:
+        estimation_consistency(few, truth, {1: 1})
+    assert (raised.value.phase, raised.value.samples) == ("all", 5)
+
+    with pytest.raises(ValueError) as raised:
+        estimation_consistency(few, {}, {1: 1})
+    assert not isinstance(raised.value, TooFewSamplesError), "different runs: not a count"

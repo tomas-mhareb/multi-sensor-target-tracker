@@ -56,6 +56,7 @@ from mstt.analysis.metrics import (
     evaluate_run,
     load_truth,
 )
+from mstt.analysis.seeds import mean_and_standard_error, parse_seeds
 from mstt.io.track_jsonl import TrackEstimate, read_tracks_jsonl
 from mstt.sim.generate import generate_run, summary_as_dict
 from mstt.sim.scenario import Scenario
@@ -223,14 +224,6 @@ def score_pair(
         fused_nees=fused_metrics.estimation[0].mean_nees,
         confirmed_tracks=(confirmed[0], confirmed[1]),
     )
-
-
-def mean_and_standard_error(values: Sequence[float]) -> tuple[float, float]:
-    """Sample mean and its standard error, ``s / sqrt(n)`` with the n - 1 estimator."""
-    array = np.asarray(values, dtype=np.float64)
-    if array.size < 2:
-        raise ValueError("a standard error needs at least two values")
-    return float(array.mean()), float(array.std(ddof=1) / math.sqrt(array.size))
 
 
 def summarise(results: Sequence[PairResult]) -> dict:
@@ -411,14 +404,6 @@ def plot_ratios(results: Sequence[PairResult], output: Path) -> Path:
     fig.savefig(output, dpi=150)
     plt.close(fig)
     return output
-
-
-def parse_seeds(text: str) -> list[int]:
-    """``"1-40"`` or ``"3,7,9"``."""
-    if "-" in text:
-        first, last = (int(part) for part in text.split("-", 1))
-        return list(range(first, last + 1))
-    return [int(part) for part in text.split(",")]
 
 
 def main(argv: list[str] | None = None) -> int:

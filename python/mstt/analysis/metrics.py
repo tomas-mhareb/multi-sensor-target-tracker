@@ -27,6 +27,7 @@ from pathlib import Path
 
 import numpy as np
 
+from mstt.analysis.association import AssociationMetrics, association_metrics
 from mstt.analysis.continuity import ContinuityMetrics, continuity_metrics
 from mstt.io.measurement_jsonl import (
     FALSE_ALARM_TARGET_ID,
@@ -442,6 +443,24 @@ def consistency_metrics(
     )
 
 
+class TooFewSamplesError(ValueError):
+    """A phase has too few NEES samples for the interval on its mean to mean anything.
+
+    Its own type so that :func:`evaluate_run` can record the phase as unscored and
+    score the rest of the run, while any other ValueError -- files from different runs,
+    an unknown phase -- still stops it.
+    """
+
+    def __init__(self, phase: str, samples: int) -> None:
+        super().__init__(
+            f"phase {phase!r} has only {samples} sample(s); at least "
+            f"{MIN_SAMPLES_FOR_NORMAL_APPROXIMATION} are needed for the interval on "
+            f"the mean to be meaningful"
+        )
+        self.phase = phase
+        self.samples = samples
+
+
 @dataclass(frozen=True)
 class EstimationConsistency:
     """How honest the filter's covariance is about its own *estimate* (NEES).
@@ -561,11 +580,7 @@ def estimation_consistency(
 
     count = len(samples)
     if count < MIN_SAMPLES_FOR_NORMAL_APPROXIMATION:
-        raise ValueError(
-            f"phase {phase!r} has only {count} sample(s); at least "
-            f"{MIN_SAMPLES_FOR_NORMAL_APPROXIMATION} are needed for the interval on "
-            f"the mean to be meaningful"
-        )
+        raise TooFewSamplesError(phase, count)
 
     mean_nees = float(np.mean(samples))
     standard_error = math.sqrt(2.0 * NEES_DOF / count)
@@ -759,6 +774,9 @@ class RunMetrics:
     continuity: ContinuityMetrics
     """SYS-012's track continuity and false-track count, from measurement provenance
     (V0.8, ADR-019). Simulation only: it needs the evaluation key."""
+    association: AssociationMetrics
+    """Time to confirm, missed targets and association rates, from the same provenance
+    (V1.0). Simulation only, for the same reason."""
     estimate_count: int
     update_count: int
     settling_s: float
@@ -773,7 +791,14 @@ class RunMetrics:
     does."""
     estimation: tuple[EstimationConsistency, ...]
     """NEES by phase: ``all`` always, plus ``straight`` and ``manoeuvring`` when the
-    run contains a manoeuvre."""
+    run contains a manoeuvre -- each only if it has enough samples."""
+    unscored_phases: dict[str, int]
+    """Phases with too few samples to score, and how many they had (V1.0).
+
+    A track broken mid-turn leaves the turn with few scored samples, since the
+    assignment scores one track per target. Until V1.0 that aborted the whole
+    evaluation, and with it the RMSE and the continuity figures that record the break;
+    now the phase is named here and everything else is scored."""
     baseline: MeasurementBaseline
     improvement_factor: float
     """Baseline position RMSE divided by the filter's steady-state position RMSE.
@@ -793,6 +818,7 @@ class RunMetrics:
         data = asdict(self)
         # The headline figures are properties, which asdict does not see.
         data["continuity"] = self.continuity.as_dict()
+        data["association"] = self.association.as_dict()
         data["consistency"]["meets_sys_006"] = self.consistency.meets_sys_006
         for sensor_id, block in self.consistency_by_sensor.items():
             data["consistency_by_sensor"][sensor_id]["meets_sys_006"] = block.meets_sys_006
@@ -842,17 +868,26 @@ def evaluate_run(
 
     intervals = read_manoeuvre_intervals(run_dir)
     phases = [PHASE_ALL] + ([PHASE_STRAIGHT, PHASE_MANOEUVRING] if intervals else [])
-    estimation = tuple(
-        estimation_consistency(
-            estimates,
-            truth,
-            assignment,
-            since_s=settling_s,
-            phase=phase,
-            manoeuvre_intervals=intervals,
-        )
-        for phase in phases
-    )
+    scored, unscored_phases = [], {}
+    for phase in phases:
+        try:
+            scored.append(
+                estimation_consistency(
+                    estimates,
+                    truth,
+                    assignment,
+                    since_s=settling_s,
+                    phase=phase,
+                    manoeuvre_intervals=intervals,
+                )
+            )
+        except TooFewSamplesError as error:
+            unscored_phases[error.phase] = error.samples
+    estimation = tuple(scored)
+
+    key = read_measurement_truth_csv(run_dir / "measurement_truth.csv")
+    continuity = continuity_metrics(estimates, key)
+    times = {m.meas_id: m.t_s for m in read_measurements_jsonl(run_dir / "measurements.jsonl")}
 
     confirmed_ids = {e.track_id for e in estimates if e.is_confirmed}
     run_scans = {round(e.t_s, TIME_DECIMALS) for e in estimates}
@@ -869,9 +904,8 @@ def evaluate_run(
         unassigned_confirmed_tracks=len(confirmed_ids - set(assignment)),
         initiated_track_count=len({e.track_id for e in estimates}),
         scored_scan_fraction=(len(scored_scans) / len(run_scans)) if run_scans else 0.0,
-        continuity=continuity_metrics(
-            estimates, read_measurement_truth_csv(run_dir / "measurement_truth.csv")
-        ),
+        continuity=continuity,
+        association=association_metrics(estimates, key, times, continuity),
         estimate_count=len(estimates),
         update_count=sum(1 for estimate in estimates if estimate.is_update),
         settling_s=settling_s,
@@ -894,6 +928,7 @@ def evaluate_run(
         },
         tracker_config=tracker_config,
         estimation=estimation,
+        unscored_phases=unscored_phases,
         baseline=baseline,
         improvement_factor=baseline.position_rmse_m / steady_state.position_rmse_m,
     )
