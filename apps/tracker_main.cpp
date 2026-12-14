@@ -50,7 +50,10 @@ void print_version() {
     std::cout << "mstt tracking engine " << kVersion << "\n"
               << "  state dimension : " << mstt::core::kStateDim << "\n"
               << "  frame           : East-North, angles CCW from +x, radians\n"
-              << "  filter          : linear Kalman, converted radar measurements\n";
+              << "  filter          : linear Kalman on converted radar measurements,\n"
+              << "                    extended Kalman on camera pixel columns\n"
+              << "  association     : gated global nearest neighbour, NIS + ln|S|\n"
+              << "  track lifecycle : tentative, confirmed at M of N, deleted after K misses\n";
 }
 
 void print_usage(std::ostream& stream) {

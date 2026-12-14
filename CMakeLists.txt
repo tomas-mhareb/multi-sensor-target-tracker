@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.20)
 
 project(mstt
-    VERSION 0.10.0
+    VERSION 1.0.0
     DESCRIPTION "Multi-sensor target tracking engine"
     LANGUAGES CXX)
 
