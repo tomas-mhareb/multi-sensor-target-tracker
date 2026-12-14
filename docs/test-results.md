@@ -73,7 +73,7 @@ every reproducible file:
 | I_radar_camera | 1 | 0 | 0.20 / 0.20 s | 99.65% | 99.65% | — | 11.4 us | 0.053% |
 
 ("—": the scenario has no false alarms. The timing columns are one run each on DEV-1
-and vary from run to run; the 20-seed benchmark replaces this table.)
+and vary from run to run; the benchmark below replaces this table.)
 
 **The latency is the confirmation rule, and nothing else.** The radar reports every
 0.1 s and a track confirms on its third hit (M = 3), so the soonest a target can be
@@ -90,6 +90,94 @@ target in G: 2 of 570 is 0.35%, which is the whole of the gap to 100%.
 and 20.5 s, around the crossing at 20.0 s where the targets are 0 m apart. Two per
 target, each a switch away and a switch back: that is all four of each target's
 identity switches, the same event counted from the other side.
+
+### The benchmark: eight scenarios, twenty seeds
+
+`python -m mstt.analysis.benchmark --seeds 1-20`, on DEV-1 with the `RelWithDebInfo`
+build (`-O2`), 2026-12-14. Every scenario generated at each seed, tracked, and
+scored; the tables below are the command's output, pasted unedited.
+
+Mean ± standard error over seeds 1–20 (20 per scenario).
+
+| Scenario | Targets | Measurement RMSE | Position RMSE | Improvement | Velocity RMSE | SYS-006 passed | Runs with a second track | Least scored |
+|---|---|---|---|---|---|---|---|---|
+| G_single_clean | 1 | 7.01 ± 0.05 m | 1.77 ± 0.04 m | 4.00 ± 0.07× | 0.68 ± 0.01 m/s | 20 / 20 | 0 / 20 | 100% |
+| H_manoeuvring | 1 | 5.36 ± 0.03 m | 1.94 ± 0.05 m | 2.80 ± 0.08× | 1.98 ± 0.18 m/s | 20 / 20 | 4 / 20 | 21% |
+| D_crossing | 2 | 7.63 ± 0.04 m | 1.92 ± 0.04 m | 3.99 ± 0.07× | 0.70 ± 0.01 m/s | 20 / 20 | 1 / 20 | 100% |
+| C_multi_target | 10 | 9.44 ± 0.02 m | 2.23 ± 0.03 m | 4.25 ± 0.05× | 0.75 ± 0.02 m/s | 20 / 20 | 1 / 20 | 100% |
+| B_single_noisy | 1 | 7.02 ± 0.05 m | 1.74 ± 0.04 m | 4.06 ± 0.08× | 0.68 ± 0.01 m/s | 20 / 20 | 0 / 20 | 97% |
+| E_missed_detections | 1 | 7.02 ± 0.04 m | 2.19 ± 0.06 m | 3.25 ± 0.09× | 0.73 ± 0.01 m/s | 20 / 20 | 0 / 20 | 99% |
+| F_false_alarms | 1 | 7.02 ± 0.04 m | 1.73 ± 0.03 m | 4.08 ± 0.07× | 0.69 ± 0.01 m/s | 20 / 20 | 0 / 20 | 100% |
+| I_radar_camera | 1 | 7.01 ± 0.05 m | 1.30 ± 0.03 m | 5.44 ± 0.14× | 0.59 ± 0.01 m/s | 20 / 20 | 0 / 20 | 100% |
+
+| Scenario | Continuity | Identity switches | False tracks | Missed targets | Time to confirm | Correctly associated | False alarms associated |
+|---|---|---|---|---|---|---|---|
+| G_single_clean | 0.9960 ± 0.0002 | 0.00 ± 0.00 | 0 in 20 runs | 0 of 20 | 0.200 ± 0.000 s | 99.60 ± 0.02% | — |
+| H_manoeuvring | 0.9421 ± 0.0317 | 0.90 ± 0.55 | 0 in 20 runs | 0 of 20 | 0.200 ± 0.000 s | 99.49 ± 0.04% | — |
+| D_crossing | 0.9846 ± 0.0013 | 8.45 ± 0.90 | 0 in 20 runs | 0 of 40 | 0.210 ± 0.005 s | 98.54 ± 0.10% | — |
+| C_multi_target | 0.9936 ± 0.0017 | 0.10 ± 0.07 | 0 in 20 runs | 0 of 200 | 0.213 ± 0.004 s | 99.53 ± 0.01% | — |
+| B_single_noisy | 0.9962 ± 0.0002 | 0.00 ± 0.00 | 0 in 20 runs | 0 of 20 | 0.205 ± 0.005 s | 99.62 ± 0.02% | 0.000 ± 0.000% |
+| E_missed_detections | 0.9941 ± 0.0003 | 0.00 ± 0.00 | 0 in 20 runs | 0 of 20 | 0.335 ± 0.026 s | 99.41 ± 0.03% | — |
+| F_false_alarms | 0.9951 ± 0.0004 | 0.00 ± 0.00 | 4 in 20 runs | 0 of 20 | 0.200 ± 0.000 s | 99.51 ± 0.04% | 0.012 ± 0.007% |
+| I_radar_camera | 0.9959 ± 0.0003 | 0.00 ± 0.00 | 0 in 20 runs | 0 of 20 | 0.210 ± 0.007 s | 99.59 ± 0.03% | — |
+
+Timing, DEV-1: varies from run to run, and is quoted for this platform only.
+
+| Scenario | Cycle time, mean | Cycle time, p95 | Share of one core in real time |
+|---|---|---|---|
+| G_single_clean | 3.4 ± 0.0 us | 3.9 ± 0.1 us | 0.025 ± 0.000% |
+| H_manoeuvring | 3.5 ± 0.1 us | 4.2 ± 0.2 us | 0.025 ± 0.000% |
+| D_crossing | 5.1 ± 0.1 us | 6.1 ± 0.3 us | 0.050 ± 0.000% |
+| C_multi_target | 16.2 ± 0.3 us | 20.9 ± 1.2 us | 0.225 ± 0.003% |
+| B_single_noisy | 8.8 ± 0.1 us | 19.9 ± 0.6 us | 0.051 ± 0.000% |
+| E_missed_detections | 3.6 ± 0.1 us | 4.5 ± 0.2 us | 0.016 ± 0.000% |
+| F_false_alarms | 31.9 ± 0.3 us | 53.3 ± 0.6 us | 0.188 ± 0.002% |
+| I_radar_camera | 7.4 ± 0.0 us | 11.4 ± 0.0 us | 0.055 ± 0.000% |
+
+Failed runs: 0.
+
+![Measurement RMSE over tracker RMSE, one dot per seed, for all eight scenarios](figures/v1.0-benchmark.png)
+
+**The tracker beats its own measurements in all 160 runs**: on average by 2.80× (H,
+turning) to 5.44× (I, with the camera), and in the worst single run by 2.17× (H,
+seed 5). With the same radar, adding the camera takes position RMSE from 1.77 m (G)
+to 1.30 m (I).
+
+**What one seed per scenario had hidden:**
+
+- **F_false_alarms confirms 4 false tracks in 20 runs** (seeds 9, 11 twice, and 20).
+  Each was built from exactly three false alarms that happened to fall in a row
+  inside the gate -- the three hits the confirmation rule asks for -- was confirmed
+  for one scan, and was deleted 0.4 s later after four misses. That is in runs of
+  about 3000 measurements, 80% of them false; the default seed shows none.
+- **H_manoeuvring loses its track in a turn in 3 of 20 runs**: seed 4 in the second
+  turn, seed 5 in the first, seed 7 in both. The constant-velocity filter falls
+  behind the turning target, misses four measurements in a row, and the track is
+  deleted and re-initiated. This is SYS-014's open finding (V0.4), now visible as a
+  break. At seed 9 the track held, but a duplicate was confirmed just after the
+  second turn and deleted 0.4 s later: the fourth run the table counts. Continuity
+  falls to 0.94 ± 0.03.
+- **In the broken runs the RMSE covers one track, not the target's whole run.** The
+  accuracy figures score one track per target, the assignment's choice by lowest mean
+  error. At seeds 4 and 7 that was the track started after the last turn, covering
+  21-23% of the run's scans, and it reads 1.45-1.50 m against 1.95 m for the 16
+  unbroken runs; at seed 5 it covers 71%, from the first turn on, and reads 2.43 m.
+  Net, H's mean moves from 1.95 m (unbroken only) to 1.94 m (all twenty). The
+  table's last two columns report this for every scenario rather than leaving it
+  inside a mean.
+- **A turn too short to score used to abort the whole evaluation.** H at seed 4 has
+  15 scored samples in its turns, under the 30 the NEES interval needs; the evaluator
+  raised, and with it went the run's RMSE and continuity. The turn is now recorded as
+  `unscored_phases` and everything else is scored; `--require-sys-014` treats an
+  unscored phase as a failure, since it could not be checked.
+
+**D_crossing averages 8.45 identity switches**, all at the crossing: at every seed,
+every detection that went to the other target's track did so between 17 and 23 s,
+around the zero-separation crossing at 20 s, and each is a switch away and a switch
+back.
+
+**Timing.** Ten targets take 16.2 ± 0.3 us a cycle and 0.225% of one core to keep
+up in real time; the heaviest stream, F's 80% clutter, 31.9 us and 0.188%. No run of the 160 failed.
 
 ---
 

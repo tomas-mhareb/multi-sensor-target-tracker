@@ -332,7 +332,8 @@ And for a scenario the tracker cannot handle yet:
 | `tracks.jsonl` | tracker (C++) | State estimates, covariances, and each track's lifecycle status |
 | `tracker_config.json` | tracker (C++) | How the run was tracked. Read by the evaluator |
 | `run.log` | tracker (C++) | Structured log: why each track was confirmed or deleted |
-| `metrics.json` | evaluator | RMSE, NIS, NEES, and SYS-012's continuity and false tracks (V0.8) |
+| `metrics.json` | evaluator | RMSE, NIS, NEES, SYS-012's continuity and false tracks (V0.8), and SYS-016's time to confirm, missed targets and association (V1.0) |
+| `timing.json` | tracker (C++) | Cycle time and processor use. **Differs every run**; quote it for DEV-1 only (V1.0) |
 | `tracks.png` | `plot_tracks` | Trajectory, position error, NIS against time |
 | `run.png` | `plot_run` | Truth with measurements and clutter overlaid |
 | `truth.png` | `plot_truth` | Ground truth alone, one colour per target |
@@ -344,6 +345,26 @@ And for a scenario the tracker cannot handle yet:
 ## 4. Reproduce the measured results
 
 Every number in [`test-results.md`](test-results.md) comes from these commands.
+
+### The V1.0 benchmark
+
+All eight trackable scenarios at seeds 1-20, generated, tracked and scored; about
+six minutes on DEV-1. It prints three markdown tables (accuracy, tracking, timing)
+that the docs paste as they are, and writes every run's record:
+
+```bash
+.venv/bin/python -m mstt.analysis.benchmark --seeds 1-20 --out data/runs/benchmark/benchmark.json --plot docs/figures/v1.0-benchmark.png
+```
+
+To re-print the tables or redraw the figure from that file without running anything:
+
+```bash
+.venv/bin/python -m mstt.analysis.benchmark --from data/runs/benchmark/benchmark.json --plot docs/figures/v1.0-benchmark.png
+```
+
+It exits non-zero if any run failed; failed runs are counted in the table, not
+dropped. Build the release tracker first: the timing columns are only meaningful
+from it, and only on DEV-1.
 
 ### The headline accuracy and consistency figures
 
