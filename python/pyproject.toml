@@ -15,6 +15,12 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "ruff>=0.5"]
+# V0.10: detection on recorded video. Pinned, because the detector's measured results
+# depend on the decoder and the filters producing the same pixels.
+video = ["opencv-python-headless==5.1.0.95"]
+# Only for converting the dataset's MATLAB labels to CSV, once, on a developer's
+# machine (mstt.cv.labels). Never installed in CI. Source read in full before use.
+labels = ["mcos-decoder==0.1.0", "scipy>=1.7"]
 
 [project.scripts]
 mstt-sim = "mstt.sim.run:main"
