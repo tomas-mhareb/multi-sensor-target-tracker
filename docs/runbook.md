@@ -30,7 +30,7 @@ python3 -m venv .venv
 ```
 
 ```bash
-.venv/bin/pip install --upgrade pip && .venv/bin/pip install -e "./python[dev]"
+.venv/bin/pip install --upgrade pip && .venv/bin/pip install -e "./python[dev,video]"
 ```
 
 Every Python command below uses `.venv/bin/python` explicitly, so none of them depend
@@ -254,6 +254,46 @@ macOS, which grants the default 4 MiB. To check that the tracks match file repla
 scripts/udp_replay.sh build/apps/tracker data/runs/I_radar_camera
 ```
 
+### Recorded footage (V0.10)
+
+The detector needs OpenCV (`pip install -e "./python[dev,video]"`). Fetch the footage
+(28.5 MB, CC0, pinned and hash-checked; not committed):
+
+```bash
+scripts/fetch_footage.sh
+```
+
+Convert the labels once. This needs the `labels` extra (`mcos-decoder` and scipy),
+which nothing else uses:
+
+```bash
+.venv/bin/pip install -e "./python[labels]" && .venv/bin/python -m mstt.cv.labels
+```
+
+Score the development and held-out clips (about five minutes each; the detections
+are cached beside the footage), then draw the curve:
+
+```bash
+.venv/bin/python -m mstt.cv.score --set dev --out data/video/svanstrom/score_dev.json
+```
+
+```bash
+.venv/bin/python -m mstt.cv.score --set test --out data/video/svanstrom/score_test.json
+```
+
+```bash
+.venv/bin/python -m mstt.viz.plot_detector_curve --dev data/video/svanstrom/score_dev.json --test data/video/svanstrom/score_test.json --out docs/figures/v0.10-detector-curve.png
+```
+
+Write one clip's detections as camera rows:
+
+```bash
+.venv/bin/python -m mstt.cv.measure --video data/video/svanstrom/Video_V/V_DRONE_070.mp4 --out /tmp/V_DRONE_070/measurements.jsonl
+```
+
+The held-out clips have been scored once, at commit `f309bbd`. Changing the detector
+and re-scoring them would turn them into development clips (ADR-025).
+
 ### Choosing a plot
 
 There are three plotting tools, for three different stages. Only one of them works on
@@ -448,8 +488,9 @@ git show v<X.Y.Z>:CMakeLists.txt | grep VERSION && git show v<X.Y.Z>:python/pypr
 
 ### Current status
 
-**Running and green since 2026-12-13.** At V0.9, five jobs pass on ubuntu-26.04:
-958 Python cases; 241 C++ cases plus all eight trackable scenarios end to end and
+**Running and green since 2026-12-13.** At V0.10 (run 49211584204), five jobs pass on
+ubuntu-26.04: 1011 Python cases, with the 7 that need the compiled tracker skipped
+there and run in the Docker job, which passes all 1018; 241 C++ cases plus all eight trackable scenarios end to end and
 three of them over UDP, once as a release build and once under the sanitizers;
 clang-tidy with no findings; and the Docker image running all of it again. The table at the end of this section lists
 what each job runs.

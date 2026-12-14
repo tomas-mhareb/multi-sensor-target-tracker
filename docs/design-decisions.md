@@ -1313,3 +1313,52 @@ receiver share one parser. `scripts/udp_replay.sh` runs in CI and checks that G,
 and I give tracks byte-identical to file replay. The tracker's log gains a `udp`
 summary line, without the port, which the operating system picks: a log that changed
 with it would not reproduce (SYS-003).
+
+---
+
+## ADR-025 — Recorded video: a per-frame CFAR detector, scored on held-out clips
+
+**Status:** Accepted · V0.10. Implements the recorded mode of ADR-003, as amended.
+
+**Context.** V0.10 measures a real detector on recorded civilian footage: the
+Svanström Drone Detection Dataset (CC0), whose cameras sit on a pan/tilt mount that
+follows the target. Its per-frame labels are drawn by hand and loose. Three questions:
+how to detect, what the labels may be trusted for, and how to keep the result honest.
+
+**How to detect.**
+
+| Option | Measured on the development clips | |
+|---|---|---|
+| A. Background subtraction across frames | not built | The camera pans, so the background moves: wrong tool |
+| B. Per frame, one noise level for the frame | 86.8% detected, 21.55 false alarms a frame | Smooth sky sets a low threshold that stubble and branches cross |
+| C. Per frame, each pixel against its neighbourhood's clutter (CFAR), detections in high clutter not reported | 58.0% detected, 0.59 false alarms a frame | Chosen |
+
+**Decision: C.** It is the radar technique the rest of the project already uses in
+spirit: a constant false-alarm rate by judging each cell against its own
+surroundings. Against trees or ground, though, a drone and a twig look alike in one
+frame -- on the development clips, cutting false alarms from 11.8 a frame to 0.59
+cost 31 points of detection, because the clutter limit removes both -- and only
+motion over several frames could separate them. So the detector is limited to
+targets against sky, and the limit is reported as a curve over `max_clutter`, not
+hidden in one setting. Further tuning (shape, multiple scales, temporal filtering)
+was declined: each round would fit the development clips more closely, and the
+point of V0.10 is an honest measurement, not a strong detector.
+
+**What the labels are trusted for.** Only whether a detection lies on the drone.
+Several pixels loose, they cannot measure a column's precision without measuring the
+labeller. The column noise is measured from the detector's own output instead, by
+second and third differences over consecutive frames; the two agreeing is the check
+that motion is not leaking in. The decoded labels are accepted only if every clip
+has exactly one more slot than frames, since the decoder silently drops cells it
+does not recognise, which would shift every later label.
+
+**How to keep it honest.** Development clips 001-057 and held-out 058-114, split by
+block, fixed before scoring. The operating point is chosen on development clips by a
+rule written first (at most one false alarm a frame). The held-out clips are scored
+once, at a recorded commit.
+
+**Consequences.** Detections are written as camera rows in the tracker's schema
+(`mstt.cv.measure`), with the measured noise, but never enter the tracker's reported
+results: the footage has no radar to start a track, and no recorded camera pose. The
+held-out clips have now been seen; any later change to the detector needs new
+held-out footage, or its results are reported as development results.

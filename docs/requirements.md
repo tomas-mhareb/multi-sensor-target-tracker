@@ -52,6 +52,7 @@ considered satisfied, regardless of whether the code appears to work.
 | **SYS-009** | The system shall emit structured log records containing timestamp, component, severity, and optional track identifier, filtered by a configurable severity threshold. | Inspection | 0.6 | Met |
 | **SYS-011** | The system shall fuse measurements from at least two sensor types having different measurement models into a common track state. | Test | 0.9 | Met |
 | **SYS-012** | The system shall report position RMSE, velocity RMSE, track continuity, and false-track count for each scenario run. | Test | 0.8 | Met |
+| **SYS-015** | The system shall detect drones in recorded civilian video, write each detection as a camera measurement in the schema of `conventions.md` section 6.2, and report its detection rate, false-alarm rate and column noise on clips not used to tune it. | Test | 0.10 | Met |
 
 ### Note on SYS-006 and SYS-014
 
@@ -153,11 +154,12 @@ empty cells are honest indications of unverified requirements, not oversights to
 | SYS-007 | `C_multi_target` end to end, 601 scans with 10 tracks held, timed around `process_scan` on DEV-1 | Pass — worst scan 298.6 us against a 10 ms budget, a 33x margin |
 | SYS-008 | `test_track_lifecycle.cpp` (20 cases, incl. exhaustive over all 4095 hit/miss sequences to twelve scans)<br>`test_multi_target_tracker.cpp` lifecycle block (15 cases)<br>`F_false_alarms` end to end: 2371 initiated, 2368 deleted, 3 confirmed | Pass — see [`test-results.md`](test-results.md) |
 | SYS-009 | `test_logging.cpp` (17 cases)<br>`run.log` from every scenario, schema in [`conventions.md`](conventions.md) section 6.5 | Pass — four named fields, `--log-level` threshold, byte-identical across reruns |
-| SYS-010 | `.github/workflows/ci.yml`, run 49099974590 on `develop`; at V0.9, run 49200204864 | Pass — at V0.9, 958 Python and 241 C++ cases on ubuntu-26.04, all eight scenarios end to end, three of them over UDP, in release, sanitizer and Docker builds. See below. |
+| SYS-010 | `.github/workflows/ci.yml`, run 49099974590 on `develop`; at V0.9, run 49200204864; at V0.10, run 49211584204 | Pass — at V0.10, 1018 Python cases in the Docker job (1011 in the Python job, which skips the 7 that need the compiled tracker) and 241 C++ cases on ubuntu-26.04, the detector tests running with OpenCV in both, all eight scenarios end to end, three of them over UDP, in release, sanitizer and Docker builds. See below. |
 | SYS-011 | `test_camera_fusion.cpp` (11 cases): a radar-started track updated by camera columns, exactly as the extended update; the 1-dof gate; visibility; ln\|S\| in camera space; no initiation or lifecycle change<br>`test_camera_golden_vectors.cpp` / `test_camera_golden_vectors.py`: radar and camera interleaved on one filter, C++ == Python to 1e-12<br>`I_radar_camera` end to end in CI<br>`mstt.analysis.fusion_study`, 40 paired seeds | Pass — one track state updated by a radar (polar, converted) and a camera (pixel column, extended); position RMSE 0.743 ± 0.012 of radar-only, better on 40 of 40 seeds. See [`test-results.md`](test-results.md) |
 | SYS-012 | `test_continuity.py` (20 tests)<br>`test_metrics.py` continuity in `evaluate_run` (4 tests)<br>`metrics.json` asserted for all seven scenarios in CI's end-to-end loop | Pass — position RMSE, velocity RMSE, track continuity and false-track count reported for every run; see below |
 | SYS-013 | `test_manoeuvre.py` (33 tests)<br>`test_scenario.py` manoeuvre schema and scenario H (18 tests) | Pass |
 | SYS-014 | `test_metrics.py` estimation consistency (14 tests)<br>`test_kalman.py` NEES and chi-squared intervals (13 tests)<br>`mstt.analysis.evaluate --require-sys-014` | **Fail** — measured and recorded; see [`test-results.md`](test-results.md) |
+| SYS-015 | `test_cv_detector.py`, `test_cv_labels.py`, `test_cv_noise.py`, `test_cv_score.py`, `test_cv_measure.py` (synthetic frames and series with known answers)<br>`mstt.cv.score` on held-out clips 058-114, once, at a frozen commit | Pass — measured, with no threshold set in advance: 91.5% detected, 0.72 false alarms a frame, column noise 0.284 ± 0.016 px on held-out clips; detection depends on the scene (58.0% on development clips). See [`test-results.md`](test-results.md) |
 
 ### Note on SYS-010 — blocked for three months, and what the first Linux build found
 
