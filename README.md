@@ -319,7 +319,9 @@ pytest python/tests && ctest --test-dir build --output-on-failure
 
 ## Testing
 
-1199 tests: 958 Python, 241 C++, passing on both macOS and Ubuntu. On every pull
+1318 tests: 1069 Python, 249 C++, passing on both macOS and Ubuntu (CI run
+49225423498, commit `01284d5`). This is the one place the counts are kept; the
+other documents point here rather than repeating a number that goes stale. On every pull
 request CI also runs the C++ tests and all eight scenarios under AddressSanitizer,
 UndefinedBehaviorSanitizer and LeakSanitizer, replays three of them over UDP and
 compares the tracks byte for byte, runs clang-tidy with any finding fatal, and builds
