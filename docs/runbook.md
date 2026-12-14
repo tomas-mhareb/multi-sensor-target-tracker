@@ -30,7 +30,7 @@ python3 -m venv .venv
 ```
 
 ```bash
-.venv/bin/pip install --upgrade pip && .venv/bin/pip install -e "./python[dev]"
+.venv/bin/pip install --upgrade pip && .venv/bin/pip install -e "./python[dev,video]"
 ```
 
 Every Python command below uses `.venv/bin/python` explicitly, so none of them depend
@@ -253,6 +253,46 @@ macOS, which grants the default 4 MiB. To check that the tracks match file repla
 ```bash
 scripts/udp_replay.sh build/apps/tracker data/runs/I_radar_camera
 ```
+
+### Recorded footage (V0.10)
+
+The detector needs OpenCV (`pip install -e "./python[dev,video]"`). Fetch the footage
+(28.5 MB, CC0, pinned and hash-checked; not committed):
+
+```bash
+scripts/fetch_footage.sh
+```
+
+Convert the labels once. This needs the `labels` extra (`mcos-decoder` and scipy),
+which nothing else uses:
+
+```bash
+.venv/bin/pip install -e "./python[labels]" && .venv/bin/python -m mstt.cv.labels
+```
+
+Score the development and held-out clips (about five minutes each; the detections
+are cached beside the footage), then draw the curve:
+
+```bash
+.venv/bin/python -m mstt.cv.score --set dev --out data/video/svanstrom/score_dev.json
+```
+
+```bash
+.venv/bin/python -m mstt.cv.score --set test --out data/video/svanstrom/score_test.json
+```
+
+```bash
+.venv/bin/python -m mstt.viz.plot_detector_curve --dev data/video/svanstrom/score_dev.json --test data/video/svanstrom/score_test.json --out docs/figures/v0.10-detector-curve.png
+```
+
+Write one clip's detections as camera rows:
+
+```bash
+.venv/bin/python -m mstt.cv.measure --video data/video/svanstrom/Video_V/V_DRONE_070.mp4 --out /tmp/V_DRONE_070/measurements.jsonl
+```
+
+The held-out clips have been scored once, at commit `f309bbd`. Changing the detector
+and re-scoring them would turn them into development clips (ADR-025).
 
 ### Choosing a plot
 
