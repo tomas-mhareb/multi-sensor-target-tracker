@@ -348,6 +348,22 @@ that produced it. The tracker reads two of its fields:
 | `sensor_positions` | `{sensor_id: [x_m, y_m]}` for every sensor (V0.2) |
 | `cameras` | `{sensor_id: {position_m, boresight_rad, focal_length_px, principal_point_px, image_width_px}}` for every camera; empty without one (V0.9) |
 
+### 6.7 UDP transport (V0.9)
+
+The same records as section 6.2, carried one per datagram to `127.0.0.1` instead of
+one per line of a file ([ADR-005](design-decisions.md), [ADR-024](design-decisions.md)).
+
+| Rule | |
+|---|---|
+| Payload | One line of `measurements.jsonl`, byte for byte, UTF-8, no trailing newline |
+| Order | Sent in file order. A record earlier than one already processed is dropped as late |
+| End of stream | `{"end_of_stream": true, "records_sent": N}`: control, not a measurement; `N` counts the records sent before it |
+| Without the marker | The receiver stops after its idle timeout (default 10 s) and reports losses as unknown |
+| Address | `127.0.0.1` only. The tracker binds no other interface |
+
+`run_summary.json` is still read from the run directory: it describes the sensors'
+setup, which is configuration, not a stream.
+
 ## 7. Worked example
 
 A target at `x = 100 m`, `y = 200 m`, observed from a radar at the origin:

@@ -105,6 +105,32 @@ bias, and SYS-006 passes on every sensor of every seed.
 **Not measured:** fusion in clutter, with several targets, or with a camera whose
 pose is wrong. Each is a scenario still to be written.
 
+### UDP transport (ADR-005, ADR-024)
+
+**Method.** `scripts/udp_replay.sh`: each run tracked from its file, then again with
+the tracker on `--udp 0` and `mstt.io.udp_sender` replaying the same file at 20x real
+time over 127.0.0.1. Reference: the file replay's `tracks.jsonl`.
+
+| Scenario | Records | Accepted | Late | Malformed | Lost | `tracks.jsonl` |
+|---|---|---|---|---|---|---|
+| `G_single_clean` | 570 | 570 | 0 | 0 | 0 | Byte-identical |
+| `F_false_alarms` | 3060 | 3060 | 0 | 0 | 0 | Byte-identical |
+| `I_radar_camera` | 1146 | 1146 | 0 | 0 | 0 | Byte-identical |
+
+`run.log` differs from file replay by one added `udp` summary record and nothing else.
+File replay itself is unchanged by the refactor that let both transports share one
+parser: `tracks.jsonl` and `run.log` byte-identical on all eight scenarios against a
+build of the previous commit.
+
+Fault handling is tested, not measured: a lost, a junk and a long-late datagram
+injected into G through the real tracker are each counted on stdout and warned in
+`run.log`, and the run completes on the other 569 records. Eleven mutants of the
+receiver, the app's reporting and the sender were each caught.
+
+**Not measured:** behaviour over a real network, and throughput. Loopback at 20x real
+time is far below any limit; the receiver's maximum rate has not been measured and is
+not claimed.
+
 ---
 
 ## V0.8.1 — 2026-12-13

@@ -128,7 +128,7 @@ the camera is enabled; agreement is required to within numerical tolerance.
 
 ## ADR-005 — Freeze the message schema; treat transports as adapters
 
-**Status:** Accepted · V0.1 (file replay V0.1, UDP V0.9)
+**Status:** Accepted · V0.1 (file replay V0.1, UDP V0.9: see ADR-024)
 
 **Context.** Python simulation must deliver measurements to the C++ engine. Candidate
 transports were files, TCP, UDP, and ZeroMQ.
@@ -1228,3 +1228,57 @@ decimals.
 (apart from the added key) are byte-identical on all seven earlier scenarios.
 Scenario I joins the end-to-end script. The track plot, which crashed on a camera run
 as the run plot had, draws radar NIS only and says how many camera updates it left out.
+
+---
+
+## ADR-024 — Over UDP, a late datagram is dropped and counted, never reordered or fatal
+
+**Status:** Accepted · V0.9. Implements the UDP half of ADR-005.
+
+**Context.** ADR-005 made the schema the contract and the transport an adapter, and
+chose UDP for the live path. The file reader treats a record out of order, or one it
+cannot parse, as a defective file and stops the run (V0.3). A datagram stream can
+reorder, duplicate, corrupt or lose records without anything being defective, so the
+UDP receiver needs its own answer to each.
+
+**Option A: a reorder buffer.** Hold records for a window (say 200 ms of simulation
+time), sort them, and release the oldest.
+- *Advantage:* a record that arrives a little late is still used.
+- *Disadvantage:* every record is delayed by the window, including the on-time ones
+  that are nearly all of them. The window is a new tuning parameter with no measured
+  value behind it. A record later than the window must still be dropped, so the
+  drop-and-count path is needed anyway.
+
+**Option B: drop and count.** Accept records in arrival order; drop one whose `t_s` is
+earlier than the last accepted record's, and one that is not a record. Count both. An
+end-of-stream datagram carrying the sender's count lets the receiver count losses.
+- *Advantage:* no added latency and no new parameter. It treats a late record the way
+  ADR-005 argued for: as worse than none, because the filter has moved past its time
+  and cannot predict backwards. The tracker already handles a missing detection as a
+  miss.
+- *Disadvantage:* a record that arrives a few milliseconds late is lost, where Option
+  A would have used it.
+
+**Decision: Option B.** On loopback, the only transport V0.9 ships, reordering does
+not occur in practice: every replay recorded in [`test-results.md`](test-results.md)
+had zero late datagrams. A buffer would be a mechanism for a problem not measured.
+If a networked feed later shows reordering, Option A can be added in front of B
+without changing it.
+
+Three further rules, each for one reason:
+- **Nothing is dropped silently.** Counts of late, malformed and lost datagrams are
+  printed and written to `run.log` as warnings, and an idle-timeout ending says that
+  losses could not be counted. A tracker that quietly tracked a subset of its input
+  is the failure the file reader's strictness was written to prevent.
+- **Loopback only.** The receiver binds `127.0.0.1`, read back from the socket and
+  tested. Receiving from a network is outside V0.9's scope, and listening on every
+  interface would be the wrong default to ship.
+- **The sender sends each line unchanged.** Re-encoding the JSON could change a
+  float's last digit, and the two transports would disagree with nothing to show it.
+
+**Consequences.** `tracker --udp <port>` replaces the file with a socket and nothing
+downstream changes: `MeasurementSource` is the one interface, and the file reader and
+receiver share one parser. `scripts/udp_replay.sh` runs in CI and checks that G, F
+and I give tracks byte-identical to file replay. The tracker's log gains a `udp`
+summary line, without the port, which the operating system picks: a log that changed
+with it would not reproduce (SYS-003).

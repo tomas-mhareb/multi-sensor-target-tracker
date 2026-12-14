@@ -44,4 +44,10 @@ for scenario in G_single_clean H_manoeuvring D_crossing C_multi_target \
     python -c "import json, sys; c = json.load(open(sys.argv[1]))['continuity']; [c[k] for k in ('identity_switches', 'false_tracks', 'min_continuity')]" "$run/metrics.json"
     python -m mstt.viz.plot_tracks --run "$run"
 done
-echo "end to end: all eight scenarios passed"
+# V0.9: the UDP transport of ADR-005 must give the same tracks as the file. F is
+# the heaviest stream (clutter), I the only one with two sensors per instant.
+for scenario in G_single_clean F_false_alarms I_radar_camera; do
+    scripts/udp_replay.sh "$tracker" "data/runs/$scenario"
+done
+
+echo "end to end: all eight scenarios passed, and three over UDP"
