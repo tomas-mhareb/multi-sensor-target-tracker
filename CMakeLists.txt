@@ -1,5 +1,14 @@
 cmake_minimum_required(VERSION 3.20)
 
+# Apple's linker warns "ignoring duplicate libraries" whenever a static library
+# appears twice on a link line, and by default CMake repeats static libraries,
+# because single-pass linkers such as GNU ld need the repeats. CMake 3.29 and later
+# can drop them only where the linker does not need them (Apple's, MSVC's), which
+# is this policy. Linux link lines are unchanged. Older CMake simply skips it.
+if(POLICY CMP0156)
+    cmake_policy(SET CMP0156 NEW)
+endif()
+
 project(mstt
     VERSION 1.0.0
     DESCRIPTION "Multi-sensor target tracking engine"
