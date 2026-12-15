@@ -68,13 +68,16 @@ comes from simulation or from recorded civilian footage (CON-001, CON-004).
 
 ## Why I built this
 
-I study computer science, with a background in mathematics and robotics, and I want
-to work on software where code meets sensors: tracking, robotics, systems. A tracker
-is a good test of that. It needs real mathematics, a fast and correct C++ core, a
-simulation to test against, and the discipline to show a number is true rather than
-plausible. I wanted one project that needed all of it, built the way a small
-engineering team would build it: requirements, design decisions, tests and measured
-results.
+I'm a computer science student with a mathematics and robotics background, preparing
+for entry-level jobs in software engineering, systems engineering, robotics,
+simulation, integration and test, and sensor software. I wanted one project that shows
+practical ability across all of that: C++ and Python on Linux, Kalman filtering, data
+association, sensor fusion, testing and CI. I also wanted it to look like a real
+engineering project rather than a school assignment, with requirements, design
+decisions, tests and measured results.
+
+Most of all, I wanted to actually understand it, not just copy library code: well
+enough to explain and defend every part of it in a technical interview.
 
 ## Architecture
 
@@ -337,15 +340,15 @@ In the order they would matter, and deliberately after V1.0:
 
 ## How this was built
 
-I wrote the specification this project was built to: its requirements, the version
-roadmap from a single simulated target to V1.0, the scope constraints, and the rule
-that no result may be invented -- anything not measured is labelled a target. I
-directed the work version by version and merged each release.
+I wrote the specification this project follows: what the system must do, the roadmap
+from one simulated target to V1.0, the scope limits, and the rule that no result may
+be invented. Anything not measured is labelled a target, not a result. I directed the
+work one version at a time and merged every release.
 
-The code and documents were written with an AI assistant, Claude (Anthropic), which
-is credited as co-author on its commits. Every figure in this repository was
-produced by running the software, and the command that reproduces it is in the
-[runbook](docs/runbook.md).
+The code and documents were written with Claude, an AI assistant made by Anthropic,
+working as the senior engineer and mentor my specification asked for. It is credited
+as co-author on its commits. Every number in this repository comes from running the
+software, and the [runbook](docs/runbook.md) has the command that reproduces it.
 
 ## License
 
