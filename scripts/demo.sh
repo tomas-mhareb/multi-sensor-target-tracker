@@ -5,8 +5,12 @@
 #
 # Builds the tracker first if there is none. Then, for each of three scenarios:
 # simulate the sensors in Python, track in C++, score the run against the ground
-# truth, and render the dashboard. About two minutes on DEV-1; --quick skips the
-# animation and writes stills only, in about thirty seconds.
+# truth, and render the dashboard. On DEV-1: about 80 seconds once the tracker is
+# built (the first build adds about a minute); --quick skips the animation and
+# writes stills only, in about 7 seconds.
+#
+# It builds the tracker alone, not the unit tests; `cmake --build build` builds
+# those before `ctest`.
 #
 #   C_multi_target   ten targets at once, one radar
 #   I_radar_camera   one target, radar and camera fused

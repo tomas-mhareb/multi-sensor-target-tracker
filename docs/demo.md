@@ -1,6 +1,6 @@
 # Demo
 
-Two ways to see the project: run it yourself in two minutes, or watch the narrated
+Two ways to see the project: run it yourself in about two minutes, or watch the narrated
 walkthrough.
 
 ## Run it
@@ -11,7 +11,9 @@ scripts/demo.sh
 
 Builds the tracker if there is none, then simulates, tracks, scores and draws three
 scenarios: ten targets at once, radar and camera fused, and one target among four
-false alarms per scan. About 80 seconds on DEV-1; `--quick` skips the animation.
+false alarms per scan. On DEV-1, from a fresh clone: 135 s the first time, of which
+the one-off C++ build is about 55 s; 80 s after that; 7 s with `--quick`, which skips
+the animation.
 Every number it prints is computed from the run it has just made. The dashboard is
 written to `data/runs/<scenario>/dashboard.png`, and the animation to
 `data/runs/C_multi_target/dashboard.gif`.
