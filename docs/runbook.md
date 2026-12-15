@@ -535,6 +535,21 @@ git checkout main && git pull
 git tag -a v<X.Y.Z> -m "V<X.Y> - <one line>" && git push origin v<X.Y.Z>
 ```
 
+**Before tagging, follow the README's Quick Start verbatim in a fresh clone of `main`**,
+in a new shell, with a new virtual environment. Every other check runs in a
+working copy that already has a build, a `.venv` and data; this is the only one that
+sees what a newcomer sees. At V1.0 it found two broken steps that every CI job had
+passed: `python` does not exist on stock macOS or Ubuntu, and `demo.sh` builds the
+tracker but not the unit tests that `ctest` then looked for. It also found that a
+stock Mac's `python3` is Apple's 3.9, whose old pip failed with a message that named
+neither Python nor the version needed; the README now states the requirement before
+the commands and upgrades pip first, so 3.9 is refused by name. Check `python3
+--version` in the new shell before starting.
+
+```bash
+git clone --branch main https://github.com/tomas-mhareb/multi-sensor-target-tracker.git /tmp/fresh && cd /tmp/fresh
+```
+
 **Tag only a merged commit**, and check the version files at that commit match the tag:
 
 ```bash

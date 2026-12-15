@@ -36,23 +36,28 @@ How each figure was produced, and how to reproduce it, is in
 
 ## Quick start
 
+Needs Python 3.11+ (macOS's built-in `python3` is 3.9; `python3 --version` to check),
+CMake 3.20+ and a C++17 compiler. The C++ dependencies are fetched at pinned versions.
+
 ```bash
-python -m venv .venv && . .venv/bin/activate && pip install -e "./python[dev,video]"
+python3 -m venv .venv && . .venv/bin/activate && pip install --upgrade pip && pip install -e "./python[dev,video]"
 ```
 
 ```bash
 scripts/demo.sh
 ```
 
-That builds the C++ tracker, then simulates, tracks, scores and draws three scenarios
-in about 80 seconds; the dashboards land in `data/runs/<scenario>/`. To run the tests:
+That builds the C++ tracker, then simulates, tracks, scores and draws three
+scenarios; the dashboards land in `data/runs/<scenario>/`. About 2¼ minutes the first
+time, of which the one-off C++ build is about a minute; 80 seconds after that, or 7
+with `--quick`, which skips the animation. To build the unit tests too and run
+everything:
 
 ```bash
-pytest python/tests && ctest --test-dir build --output-on-failure
+cmake --build build -j && ctest --test-dir build --output-on-failure && pytest python/tests
 ```
 
-Needs CMake 3.20+, a C++17 compiler and Python 3.11+; the C++ dependencies are
-fetched at pinned versions. Everything else -- one scenario at a time, other plots,
+Everything else -- one scenario at a time, other plots,
 UDP transport, the benchmark -- is in the [runbook](docs/runbook.md).
 
 ## Scope
@@ -256,7 +261,8 @@ need of more yet.
 
 ## Demo
 
-Run [`scripts/demo.sh`](scripts/demo.sh) for the whole pipeline in about 80 seconds.
+Run [`scripts/demo.sh`](scripts/demo.sh) for the whole pipeline: about 80 seconds once
+the tracker is built.
 [`docs/demo.md`](docs/demo.md) is the script and shot list for the narrated
 walkthrough.
 
